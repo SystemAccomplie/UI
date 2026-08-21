@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 --==================================================
 
 local LIB_NAME       = "CM UI Library"
-local LIB_VERSION    = "1.0.0"
+local LIB_VERSION    = "1.2.0"
 local GUI_NAME       = "CM_UI_LIBRARY"
 local ROOT_FOLDER    = "CM_UI"
 local CONFIG_FOLDER  = "CM_UI/configs"
@@ -65,29 +65,27 @@ local GLYPH = {
 	Dot      = utf8.char(0x25CF),
 }
 
+-- Canonical names for the vector-style sidebar icons.  These deliberately do
+-- not use Unicode symbols: Roblox font fallbacks rendered several of the old
+-- glyphs as emoji or missing-character boxes on different devices.
 local ICONS = {
-	home     = utf8.char(0x2302),
-	settings = utf8.char(0x2699),
-	gear     = utf8.char(0x2699),
-	user     = utf8.char(0x263A),
-	player   = utf8.char(0x263A),
-	star     = utf8.char(0x2605),
-	heart    = utf8.char(0x2665),
-	info     = utf8.char(0x2139),
-	list     = utf8.char(0x2261),
-	menu     = utf8.char(0x2261),
-	play     = utf8.char(0x25B6),
-	tools    = utf8.char(0x2692),
-	farm     = utf8.char(0x2692),
-	search   = utf8.char(0x25CE),
-	eye      = utf8.char(0x25C9),
-	misc     = utf8.char(0x25C7),
-	shield   = utf8.char(0x25C8),
-	credits  = utf8.char(0x2764),
-	sun      = utf8.char(0x2600),
-	moon     = utf8.char(0x263D),
-	bolt     = utf8.char(0x21AF),
-	default  = utf8.char(0x25C6),
+	home = "home", main = "home",
+	settings = "settings", gear = "settings",
+	user = "user", player = "user",
+	stats = "stats", chart = "stats",
+	teleport = "teleport", world = "teleport", globe = "teleport",
+	star = "star", pets = "star",
+	heart = "heart", credits = "heart",
+	info = "info",
+	list = "list", menu = "list", rewards = "list",
+	play = "play", stages = "play",
+	tools = "tools", farm = "tools", training = "tools",
+	search = "search",
+	eye = "eye", visuals = "eye",
+	misc = "misc", items = "misc",
+	shield = "shield", boss = "shield",
+	sun = "sun", moon = "moon", bolt = "bolt",
+	default = "default",
 }
 
 local DEFAULT_WINDOW_SIZE = UDim2.fromOffset(580, 460)
@@ -610,6 +608,241 @@ local function ListLayout(parent, padding, direction, verticalAlignment)
 	})
 end
 
+-- Small line-drawn glyphs stay sharp at Roblox UI sizes and remain visually
+-- identical on Windows, mobile and executor font builds.  The returned parts
+-- can be themed or animated without relying on an external image asset.
+local function CreateLineGlyph(parent, kind, size, zIndex)
+	size = size or 20
+	zIndex = zIndex or (parent.ZIndex + 1)
+
+	local holder = New("Frame", {
+		Name = "Glyph",
+		Parent = parent,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(size, size),
+		ZIndex = zIndex,
+	})
+
+	local canvas = New("Frame", {
+		Name = "Canvas",
+		Parent = holder,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundTransparency = 1,
+		ZIndex = zIndex,
+	})
+
+	New("UIScale", { Parent = canvas, Scale = size / 20 })
+
+	local parts = {}
+
+	local function Line(x, y, length, rotation, thickness)
+		local line = New("Frame", {
+			Parent = canvas,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(length, thickness or 2),
+			Rotation = rotation or 0,
+			BackgroundColor3 = T("SubText"),
+			BorderSizePixel = 0,
+			ZIndex = zIndex,
+		})
+		Corner(line, 2)
+		table.insert(parts, line)
+		return line
+	end
+
+	local function Ring(x, y, width, height, thickness)
+		local ring = New("Frame", {
+			Parent = canvas,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(width, height or width),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = zIndex,
+		})
+		Corner(ring, math.floor(math.min(width, height or width) / 2))
+		local stroke = New("UIStroke", {
+			Parent = ring,
+			Color = T("SubText"),
+			Thickness = thickness or 2,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		})
+		table.insert(parts, stroke)
+		return ring
+	end
+
+	kind = tostring(kind or "default"):lower()
+
+	if kind == "close" then
+		Line(10, 10, 12, 45, 2)
+		Line(10, 10, 12, -45, 2)
+	elseif kind == "success" or kind == "check" then
+		Line(7.2, 11.5, 7, 45, 2.2)
+		Line(12.5, 9, 11, -45, 2.2)
+	elseif kind == "error" then
+		Ring(10, 10, 16, 16, 1.8)
+		Line(10, 10, 8, 45, 2)
+		Line(10, 10, 8, -45, 2)
+	elseif kind == "warning" then
+		Line(6.3, 10.5, 14, -60, 2)
+		Line(13.7, 10.5, 14, 60, 2)
+		Line(10, 16.5, 14, 0, 2)
+		Line(10, 9.5, 5, 90, 1.8)
+		Ring(10, 13.5, 1.8, 1.8, 1.2)
+	elseif kind == "loading" then
+		Ring(5, 10, 3, 3, 1.5)
+		Ring(10, 10, 3, 3, 1.5)
+		Ring(15, 10, 3, 3, 1.5)
+	elseif kind == "minimize" then
+		Line(10, 11, 11, 0, 2)
+	elseif kind == "chevron-right" then
+		Line(9, 7.5, 7, 45, 2)
+		Line(9, 12.5, 7, -45, 2)
+	elseif kind == "chevron-down" then
+		Line(7.5, 9, 7, 45, 2)
+		Line(12.5, 9, 7, -45, 2)
+	elseif kind == "home" then
+		Line(6.5, 7, 9, -45, 2)
+		Line(13.5, 7, 9, 45, 2)
+		Line(5, 13, 10, 90, 2)
+		Line(15, 13, 10, 90, 2)
+		Line(10, 18, 10, 0, 2)
+	elseif kind == "stats" then
+		Line(4, 14, 6, 90, 2.5)
+		Line(9, 11.5, 11, 90, 2.5)
+		Line(14, 9, 16, 90, 2.5)
+	elseif kind == "teleport" then
+		Ring(10, 10, 16, 16, 1.8)
+		Line(10, 10, 14, 0, 1.5)
+		Line(10, 10, 14, 90, 1.5)
+		Ring(10, 10, 8, 16, 1.2)
+	elseif kind == "settings" then
+		Ring(10, 10, 10, 10, 1.8)
+		Ring(10, 10, 3, 3, 1.5)
+		Line(10, 2.5, 4, 90, 2.5)
+		Line(10, 17.5, 4, 90, 2.5)
+		Line(2.5, 10, 4, 0, 2.5)
+		Line(17.5, 10, 4, 0, 2.5)
+	elseif kind == "user" then
+		Ring(10, 6.5, 6, 6, 1.8)
+		Line(6.5, 14, 7, -35, 2)
+		Line(13.5, 14, 7, 35, 2)
+		Line(10, 16.8, 9, 0, 2)
+	elseif kind == "tools" then
+		Line(10, 10, 17, 45, 2.2)
+		Line(10, 10, 15, -45, 2.2)
+		Line(4.5, 4.5, 5, 0, 2)
+		Line(15, 4.7, 4, 90, 2)
+	elseif kind == "list" then
+		for y = 5, 15, 5 do
+			Ring(4, y, 2.5, 2.5, 1.5)
+			Line(12, y, 10, 0, 2)
+		end
+	elseif kind == "play" then
+		Line(8.5, 7, 10, 55, 2)
+		Line(8.5, 13, 10, -55, 2)
+		Line(12.7, 10, 7, 90, 2)
+	elseif kind == "eye" then
+		Line(6, 7, 10, -28, 2)
+		Line(14, 7, 10, 28, 2)
+		Line(6, 13, 10, 28, 2)
+		Line(14, 13, 10, -28, 2)
+		Ring(10, 10, 4.5, 4.5, 1.5)
+	elseif kind == "shield" then
+		Line(6.5, 5, 8, -20, 2)
+		Line(13.5, 5, 8, 20, 2)
+		Line(5.3, 11, 11, 78, 2)
+		Line(14.7, 11, 11, -78, 2)
+		Line(10, 16.3, 9, 0, 2)
+	elseif kind == "search" then
+		Ring(8.5, 8.5, 11, 11, 2)
+		Line(14.5, 14.5, 7, 45, 2)
+	elseif kind == "info" then
+		Ring(10, 10, 16, 16, 1.8)
+		Ring(10, 6, 2, 2, 1.5)
+		Line(10, 12, 7, 90, 2)
+	elseif kind == "heart" then
+		Ring(7, 7, 7, 7, 1.8)
+		Ring(13, 7, 7, 7, 1.8)
+		Line(6.2, 12, 10, 45, 2)
+		Line(13.8, 12, 10, -45, 2)
+	elseif kind == "star" or kind == "sun" then
+		Ring(10, 10, 6, 6, 1.8)
+		for rotation = 0, 135, 45 do
+			Line(10, 10, 17, rotation, 1.5)
+		end
+	elseif kind == "bolt" then
+		Line(11, 6, 9, -58, 2.5)
+		Line(9, 14, 9, -58, 2.5)
+		Line(10, 10, 7, 0, 2.5)
+	elseif kind == "misc" then
+		Ring(10, 6, 6, 6, 1.7)
+		Ring(6.5, 13, 6, 6, 1.7)
+		Ring(13.5, 13, 6, 6, 1.7)
+	else
+		Ring(6.5, 6.5, 4, 4, 1.6)
+		Ring(13.5, 6.5, 4, 4, 1.6)
+		Ring(6.5, 13.5, 4, 4, 1.6)
+		Ring(13.5, 13.5, 4, 4, 1.6)
+	end
+
+	return holder, parts
+end
+
+local function SetGlyphColor(parts, color)
+	for _, part in ipairs(parts) do
+		if part:IsA("UIStroke") then
+			part.Color = color
+		else
+			part.BackgroundColor3 = color
+		end
+	end
+end
+
+local function RegisterGlyphTheme(parts, resolver)
+	for _, part in ipairs(parts) do
+		RegisterTheme(part, {
+			[part:IsA("UIStroke") and "Color" or "BackgroundColor3"] = resolver,
+		})
+	end
+end
+
+local function ResolveTabIcon(icon, title)
+	local requested = tostring(icon or ""):lower()
+	if ICONS[requested] then
+		return ICONS[requested]
+	end
+
+	local search = (requested .. " " .. tostring(title or "")):lower()
+	local keywords = {
+		{ "setting", "settings" }, { "config", "settings" },
+		{ "main", "home" }, { "home", "home" },
+		{ "stat", "stats" }, { "chart", "stats" },
+		{ "teleport", "teleport" }, { "map", "teleport" }, { "world", "teleport" },
+		{ "visual", "eye" }, { "esp", "eye" },
+		{ "player", "user" }, { "character", "user" },
+		{ "train", "tools" }, { "farm", "tools" }, { "tool", "tools" },
+		{ "stage", "play" }, { "play", "play" },
+		{ "boss", "shield" }, { "protect", "shield" },
+		{ "reward", "list" }, { "list", "list" },
+		{ "pet", "star" }, { "favorite", "star" },
+		{ "credit", "heart" },
+		{ "search", "search" },
+		{ "misc", "misc" }, { "item", "misc" },
+	}
+
+	for _, entry in ipairs(keywords) do
+		if string.find(search, entry[1], 1, true) then
+			return entry[2]
+		end
+	end
+
+	return "default"
+end
+
 --==================================================
 -- DRAG SYSTEM
 --==================================================
@@ -1061,6 +1294,14 @@ end
 
 local NotificationOrder = 0
 
+local NOTIFICATION_VARIANTS = {
+	default = { Icon = "info" },
+	info = { Icon = "info", Color = Color3.fromRGB(88, 145, 255) },
+	success = { Icon = "success", Color = Color3.fromRGB(62, 190, 116) },
+	warning = { Icon = "warning", Color = Color3.fromRGB(235, 170, 58) },
+	error = { Icon = "error", Color = Color3.fromRGB(226, 79, 79) },
+}
+
 function Library:Notify(options)
 	if typeof(options) == "string" then
 		options = { Title = "CM Hub", Content = options }
@@ -1068,13 +1309,19 @@ function Library:Notify(options)
 
 	options = options or {}
 
+	local variantName = tostring(options.Type or options.Variant or "default"):lower()
+	local variant = NOTIFICATION_VARIANTS[variantName] or NOTIFICATION_VARIANTS.default
+	local customColor = typeof(options.Color) == "Color3" and options.Color or nil
+	local variantColor = customColor or variant.Color or T("Accent")
+	local usesThemeAccent = customColor == nil and variant.Color == nil
+
 	EnsureRoot()
 
 	local duration = tonumber(options.Duration) or 5
 	NotificationOrder = NotificationOrder + 1
 
 	local maid = Maid.new()
-	local notification = { Maid = maid, Closed = false }
+	local notification = { Maid = maid, Closed = false, Type = variantName }
 
 	local holder = New("Frame", {
 		Name = "Notification",
@@ -1110,7 +1357,7 @@ function Library:Notify(options)
 	local accentBar = New("Frame", {
 		Name = "Accent",
 		Parent = frame,
-		BackgroundColor3 = T("Accent"),
+		BackgroundColor3 = variantColor,
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 0, 0.5, 0),
@@ -1119,14 +1366,38 @@ function Library:Notify(options)
 	})
 
 	Corner(accentBar, 2)
-	RegisterTheme(accentBar, { BackgroundColor3 = "Accent" })
+	if usesThemeAccent then
+		RegisterTheme(accentBar, { BackgroundColor3 = "Accent" })
+	end
+
+	local iconBadge = New("Frame", {
+		Name = "VariantIcon",
+		Parent = frame,
+		BackgroundColor3 = variantColor,
+		BackgroundTransparency = 0.82,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(12, 12),
+		Size = UDim2.fromOffset(24, 24),
+		ZIndex = 503,
+	})
+	Corner(iconBadge, 7)
+
+	local variantGlyph, variantGlyphParts = CreateLineGlyph(iconBadge, variant.Icon, 14, 504)
+	variantGlyph.AnchorPoint = Vector2.new(0.5, 0.5)
+	variantGlyph.Position = UDim2.fromScale(0.5, 0.5)
+	SetGlyphColor(variantGlyphParts, variantColor)
+
+	if usesThemeAccent then
+		RegisterTheme(iconBadge, { BackgroundColor3 = "Accent" })
+		RegisterGlyphTheme(variantGlyphParts, "Accent")
+	end
 
 	local content = New("Frame", {
 		Name = "Content",
 		Parent = frame,
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(14, 12),
-		Size = UDim2.new(1, -42, 0, 0),
+		Position = UDim2.fromOffset(44, 12),
+		Size = UDim2.new(1, -72, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 502,
 	})
@@ -1198,17 +1469,21 @@ function Library:Notify(options)
 		Parent = frame,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -10, 0, 10),
-		Size = UDim2.fromOffset(20, 20),
-		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(24, 24),
+		BackgroundColor3 = T("ElementHover"),
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
 		AutoButtonColor = false,
-		Font = FONT_BOLD,
-		Text = GLYPH.Close,
-		TextColor3 = T("SubText"),
-		TextSize = 13,
+		Text = "",
 		ZIndex = 504,
 	})
 
-	RegisterTheme(closeButton, { TextColor3 = "SubText" })
+	Corner(closeButton, 7)
+	RegisterTheme(closeButton, { BackgroundColor3 = "ElementHover" })
+	local closeGlyph, closeGlyphParts = CreateLineGlyph(closeButton, "close", 12, 505)
+	closeGlyph.AnchorPoint = Vector2.new(0.5, 0.5)
+	closeGlyph.Position = UDim2.fromScale(0.5, 0.5)
+	RegisterGlyphTheme(closeGlyphParts, "SubText")
 
 	function notification:Close()
 		if self.Closed then
@@ -1260,6 +1535,16 @@ function Library:Notify(options)
 
 	maid:Give(closeButton.MouseButton1Click:Connect(function()
 		notification:Close()
+	end))
+
+	maid:Give(closeButton.MouseEnter:Connect(function()
+		Tween(closeButton, { BackgroundTransparency = 0.15 }, SPEED.Fast)
+		SetGlyphColor(closeGlyphParts, T("Text"))
+	end))
+
+	maid:Give(closeButton.MouseLeave:Connect(function()
+		Tween(closeButton, { BackgroundTransparency = 0.55 }, SPEED.Fast)
+		SetGlyphColor(closeGlyphParts, T("SubText"))
 	end))
 
 	maid:Give(holder)
@@ -1452,6 +1737,26 @@ function Library:Dialog(options)
 		maid:Give(button.MouseButton1Click:Connect(function()
 			dialog:Close()
 			SafeCallback(config.Callback)
+		end))
+
+		maid:Give(button.MouseEnter:Connect(function()
+			Tween(button, {
+				BackgroundColor3 = index == 1 and T("Text") or T("ElementHover"),
+			}, SPEED.Fast)
+		end))
+
+		maid:Give(button.MouseLeave:Connect(function()
+			Tween(button, {
+				BackgroundColor3 = index == 1 and T("Accent") or T("Element"),
+			}, SPEED.Fast)
+		end))
+
+		maid:Give(button.MouseButton1Down:Connect(function()
+			Tween(button, { Size = UDim2.new(1 / count, -12 + (12 / count), 0, 34) }, SPEED.Fast)
+		end))
+
+		maid:Give(button.MouseButton1Up:Connect(function()
+			Tween(button, { Size = UDim2.new(1 / count, -8 + (8 / count), 1, 0) }, SPEED.Fast)
 		end))
 	end
 
@@ -1982,19 +2287,19 @@ local function CreateBase(parent, config)
 		Parent = parent,
 	})
 
-	Corner(element, 8)
+	Corner(element, 10)
 
 	if not config.Transparent then
-		Stroke(element, "Border")
+		Stroke(element, "Border", 1, 0.12)
 		RegisterTheme(element, { BackgroundColor3 = "Element" })
 	end
 
 	New("UISizeConstraint", {
 		Parent = element,
-		MinSize = Vector2.new(0, config.MinHeight or 44),
+		MinSize = Vector2.new(0, config.MinHeight or 48),
 	})
 
-	Padding(element, 10, 10, 12, 12)
+	Padding(element, 11, 11, 14, 14)
 	ListLayout(element, 8)
 
 	local row
@@ -2092,24 +2397,44 @@ local function CreateBase(parent, config)
 		TextHolder = textHolder,
 		TitleLabel = title,
 		DescriptionLabel = description,
+		InteractiveEnabled = true,
 	}
+
+	function base:SetInteractiveEnabled(state)
+		self.InteractiveEnabled = state == true
+		pcall(function()
+			row.Interactable = self.InteractiveEnabled
+		end)
+	end
 
 	maid:Give(element)
 
 	if config.Interactive then
 		maid:Give(row.MouseEnter:Connect(function()
+			if not base.InteractiveEnabled then
+				return
+			end
 			Tween(element, { BackgroundColor3 = T("ElementHover") }, SPEED.Fast)
 		end))
 
 		maid:Give(row.MouseLeave:Connect(function()
+			if not base.InteractiveEnabled then
+				return
+			end
 			Tween(element, { BackgroundColor3 = T("Element") }, SPEED.Fast)
 		end))
 
 		maid:Give(row.MouseButton1Down:Connect(function()
+			if not base.InteractiveEnabled then
+				return
+			end
 			Tween(element, { BackgroundColor3 = T("Border") }, SPEED.Fast)
 		end))
 
 		maid:Give(row.MouseButton1Up:Connect(function()
+			if not base.InteractiveEnabled then
+				return
+			end
 			Tween(element, { BackgroundColor3 = T("ElementHover") }, SPEED.Fast)
 		end))
 	end
@@ -2226,37 +2551,129 @@ function Elements.Button(parent, config, owner)
 		Title = config.Title or "Button",
 		Description = config.Description,
 		Interactive = true,
-		RightWidth = 20,
+		RightWidth = 30,
 	})
 
-	local arrow = New("TextLabel", {
-		Name = "Arrow",
+	local action = New("Frame", {
+		Name = "Action",
 		Parent = base.Row,
-		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(20, 20),
-		Font = FONT_BOLD,
-		Text = config.Icon or GLYPH.Arrow,
-		TextColor3 = T("SubText"),
-		TextSize = 16,
+		BackgroundColor3 = T("ElementHover"),
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(30, 30),
 		LayoutOrder = 2,
 	})
+	Corner(action, 9)
+	Stroke(action, "Border", 1, 0.2)
+	RegisterTheme(action, { BackgroundColor3 = "ElementHover" })
 
-	RegisterTheme(arrow, { TextColor3 = "SubText" })
+	local iconParts = nil
+	local normalIconVisual = nil
+	if config.Icon == nil or ICONS[tostring(config.Icon):lower()] then
+		local iconKind = config.Icon and ResolveTabIcon(config.Icon, config.Icon) or "chevron-right"
+		local iconHolder
+		iconHolder, iconParts = CreateLineGlyph(action, iconKind, 15, action.ZIndex + 1)
+		normalIconVisual = iconHolder
+		iconHolder.AnchorPoint = Vector2.new(0.5, 0.5)
+		iconHolder.Position = UDim2.fromScale(0.5, 0.5)
+		RegisterGlyphTheme(iconParts, "SubText")
+	else
+		local customIcon = New("TextLabel", {
+			Name = "CustomIcon",
+			Parent = action,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Font = FONT_BOLD,
+			Text = tostring(config.Icon),
+			TextColor3 = T("SubText"),
+			TextSize = 14,
+		})
+		normalIconVisual = customIcon
+		RegisterTheme(customIcon, { TextColor3 = "SubText" })
+	end
+
+	local loadingIcon, loadingIconParts = CreateLineGlyph(action, "loading", 15, action.ZIndex + 2)
+	loadingIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	loadingIcon.Position = UDim2.fromScale(0.5, 0.5)
+	loadingIcon.Visible = false
+	RegisterGlyphTheme(loadingIconParts, "Accent")
 
 	local object = {
 		Type = "Button",
 		Callback = config.Callback,
 		Value = false,
+		Disabled = config.Disabled == true,
+		Loading = config.Loading == true,
+		LoadingText = tostring(config.LoadingText or "Loading..."),
 	}
 
 	AttachBaseMethods(object, base, owner)
 
+	object._IdleTitle = tostring(config.Title or "Button")
+	local BaseSetTitle = object.SetTitle
+
+	function object:SetTitle(text)
+		self._IdleTitle = tostring(text or "")
+		if not self.Loading then
+			BaseSetTitle(self, self._IdleTitle)
+		end
+		return self
+	end
+
+	local function RenderState()
+		local blocked = object.Disabled or object.Loading
+		base:SetInteractiveEnabled(not blocked)
+
+		base.TitleLabel.Text = object.Loading and object.LoadingText or object._IdleTitle
+		base.TitleLabel.TextTransparency = object.Disabled and 0.45 or 0
+		base.DescriptionLabel.TextTransparency = object.Disabled and 0.5 or 0
+		base.Element.BackgroundTransparency = object.Disabled and 0.2 or 0
+		action.BackgroundTransparency = object.Disabled and 0.55 or 0
+
+		if normalIconVisual then
+			normalIconVisual.Visible = not object.Loading
+		end
+		loadingIcon.Visible = object.Loading
+
+		if object.Loading then
+			SetGlyphColor(loadingIconParts, T("Accent"))
+		elseif iconParts then
+			SetGlyphColor(iconParts, object.Disabled and T("Border") or T("SubText"))
+		end
+	end
+
+	function object:SetDisabled(state)
+		self.Disabled = state == true
+		RenderState()
+		return self
+	end
+
+	function object:IsDisabled()
+		return self.Disabled == true
+	end
+
+	function object:SetLoading(state, text)
+		self.Loading = state == true
+		if text ~= nil then
+			self.LoadingText = tostring(text)
+		end
+		RenderState()
+		return self
+	end
+
+	function object:IsLoading()
+		return self.Loading == true
+	end
+
 	base.Maid:Give(base.Row.MouseButton1Click:Connect(function()
-		Tween(arrow, { TextTransparency = 0.4 }, SPEED.Fast)
+		if object.Disabled or object.Loading then
+			return
+		end
+
+		Tween(action, { Rotation = 8, BackgroundColor3 = T("Border") }, SPEED.Fast)
 
 		task.delay(SPEED.Fast, function()
-			if arrow.Parent then
-				Tween(arrow, { TextTransparency = 0 }, SPEED.Fast)
+			if action.Parent then
+				Tween(action, { Rotation = 0, BackgroundColor3 = T("ElementHover") }, SPEED.Fast)
 			end
 		end)
 
@@ -2273,9 +2690,14 @@ function Elements.Button(parent, config, owner)
 	end
 
 	function object:Fire()
+		if self.Disabled or self.Loading then
+			return self
+		end
 		SafeCallback(self.Callback)
 		return self
 	end
+
+	RenderState()
 
 	return object
 end
@@ -2715,6 +3137,9 @@ function Elements.Dropdown(parent, id, config, owner)
 
 	local multi = config.Multi == true
 	local values = config.Values or config.Options or config.List or {}
+	local searchThreshold = tonumber(config.SearchThreshold) or 6
+	local searchable = config.Searchable == true
+		or (config.Searchable ~= false and #values >= searchThreshold)
 
 	local base = CreateBase(parent, {
 		Name = "CMDropdown",
@@ -2740,19 +3165,10 @@ function Elements.Dropdown(parent, id, config, owner)
 
 	RegisterTheme(display, { TextColor3 = "SubText" })
 
-	local arrow = New("TextLabel", {
-		Name = "Arrow",
-		Parent = base.Row,
-		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(16, 16),
-		Font = FONT_BOLD,
-		Text = GLYPH.Down,
-		TextColor3 = T("SubText"),
-		TextSize = 12,
-		LayoutOrder = 3,
-	})
-
-	RegisterTheme(arrow, { TextColor3 = "SubText" })
+	local arrow, arrowParts = CreateLineGlyph(base.Row, "chevron-down", 16, base.Row.ZIndex + 1)
+	arrow.Name = "Arrow"
+	arrow.LayoutOrder = 3
+	RegisterGlyphTheme(arrowParts, "SubText")
 
 	local holder = New("Frame", {
 		Name = "ListHolder",
@@ -2788,6 +3204,7 @@ function Elements.Dropdown(parent, id, config, owner)
 	local object = {
 		Type = "Dropdown",
 		Multi = multi,
+		Searchable = searchable,
 		Values = values,
 		Value = multi and {} or nil,
 		Callback = config.Callback,
@@ -2802,6 +3219,34 @@ function Elements.Dropdown(parent, id, config, owner)
 
 	local buttons = {}
 	local expanded = false
+	local searchBox = nil
+
+	if searchable then
+		searchBox = New("TextBox", {
+			Name = "Search",
+			Parent = scroller,
+			BackgroundColor3 = T("Element"),
+			BorderSizePixel = 0,
+			ClearTextOnFocus = false,
+			Font = FONT,
+			PlaceholderText = tostring(config.SearchPlaceholder or "Search options..."),
+			PlaceholderColor3 = T("SubText"),
+			Text = "",
+			TextColor3 = T("Text"),
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, IsTouchDevice() and 38 or 34),
+			LayoutOrder = 0,
+		})
+		Corner(searchBox, 7)
+		Stroke(searchBox, "Border", 1, 0.15)
+		Padding(searchBox, 0, 0, 10, 10)
+		RegisterTheme(searchBox, {
+			BackgroundColor3 = "Element",
+			TextColor3 = "Text",
+			PlaceholderColor3 = "SubText",
+		})
+	end
 
 	local function DisplayText()
 		if multi then
@@ -2876,6 +3321,27 @@ function Elements.Dropdown(parent, id, config, owner)
 		end
 	end
 
+	local function ApplySearchFilter()
+		local query = searchBox and tostring(searchBox.Text):lower() or ""
+
+		for text, entry in pairs(buttons) do
+			entry.Button.Visible = query == ""
+				or string.find(text:lower(), query, 1, true) ~= nil
+		end
+
+		if expanded then
+			task.defer(function()
+				if expanded and holder.Parent then
+					SetExpanded(true)
+				end
+			end)
+		end
+	end
+
+	if searchBox then
+		base.Maid:Give(searchBox:GetPropertyChangedSignal("Text"):Connect(ApplySearchFilter))
+	end
+
 	local function BuildOptions()
 		listMaid:DoCleaning()
 		buttons = {}
@@ -2896,7 +3362,7 @@ function Elements.Dropdown(parent, id, config, owner)
 				BackgroundTransparency = 0,
 				BorderSizePixel = 0,
 				AutoButtonColor = false,
-				Size = UDim2.new(1, 0, 0, 30),
+				Size = UDim2.new(1, 0, 0, IsTouchDevice() and 38 or 32),
 				Font = FONT,
 				Text = "",
 				LayoutOrder = index,
@@ -2970,6 +3436,7 @@ function Elements.Dropdown(parent, id, config, owner)
 			end))
 		end
 
+		ApplySearchFilter()
 		Render()
 	end
 
@@ -3085,6 +3552,18 @@ function Elements.Dropdown(parent, id, config, owner)
 	function object:Close()
 		SetExpanded(false)
 		return self
+	end
+
+	function object:SetSearch(text)
+		if searchBox then
+			searchBox.Text = tostring(text or "")
+			ApplySearchFilter()
+		end
+		return self
+	end
+
+	function object:ClearSearch()
+		return self:SetSearch("")
 	end
 
 	base.Maid:Give(base.Row.MouseButton1Click:Connect(function()
@@ -4050,32 +4529,46 @@ local function CreateTab(window, config)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
-		Size = UDim2.new(1, 0, 0, 36),
+		Size = UDim2.new(1, 0, 0, 42),
 		Font = FONT,
 		Text = "",
 		LayoutOrder = config.LayoutOrder or index,
 	})
 
-	Corner(button, 8)
+	Corner(button, 9)
+	Stroke(button, "Border", 1, 0.55)
 
-	local iconLabel = New("TextLabel", {
-		Name = "Icon",
+	-- Selection aware so both the icon strokes and the accent rail follow theme
+	-- changes without ever falling back to an emoji font.
+	local function IsSelected()
+		return window.CurrentTab == tab
+	end
+
+	local iconKind = ResolveTabIcon(config.Icon, config.Title)
+	local iconHolder, iconParts = CreateLineGlyph(button, iconKind, 20, button.ZIndex + 1)
+	iconHolder.Name = "Icon"
+	iconHolder.AnchorPoint = Vector2.new(0, 0.5)
+	iconHolder.Position = UDim2.new(0, 10, 0.5, 0)
+
+	local indicator = New("Frame", {
+		Name = "ActiveIndicator",
 		Parent = button,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -2, 0.5, 0),
+		Size = UDim2.fromOffset(3, 22),
+		BackgroundColor3 = T("Accent"),
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(10, 0),
-		Size = UDim2.new(0, 20, 1, 0),
-		Font = FONT_BOLD,
-		Text = ICONS[tostring(config.Icon or ""):lower()] or ICONS.default,
-		TextColor3 = T("SubText"),
-		TextSize = 15,
+		BorderSizePixel = 0,
+		ZIndex = button.ZIndex + 2,
 	})
+	Corner(indicator, 2)
 
 	local titleLabel = New("TextLabel", {
 		Name = "Title",
 		Parent = button,
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(36, 0),
-		Size = UDim2.new(1, -44, 1, 0),
+		Position = UDim2.fromOffset(40, 0),
+		Size = UDim2.new(1, -50, 1, 0),
 		Font = FONT_MEDIUM,
 		Text = tostring(config.Title or ("Tab " .. index)),
 		TextColor3 = T("SubText"),
@@ -4084,11 +4577,6 @@ local function CreateTab(window, config)
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		RichText = true,
 	})
-
-	-- Selection aware so a theme change keeps the active tab highlighted.
-	local function IsSelected()
-		return window.CurrentTab == tab
-	end
 
 	RegisterTheme(button, {
 		BackgroundColor3 = function(theme)
@@ -4099,9 +4587,14 @@ local function CreateTab(window, config)
 		end,
 	})
 
-	RegisterTheme(iconLabel, {
-		TextColor3 = function(theme)
-			return IsSelected() and theme.Accent or theme.SubText
+	RegisterGlyphTheme(iconParts, function(theme)
+		return IsSelected() and theme.Accent or theme.SubText
+	end)
+
+	RegisterTheme(indicator, {
+		BackgroundColor3 = "Accent",
+		BackgroundTransparency = function()
+			return IsSelected() and 0 or 1
 		end,
 	})
 
@@ -4126,7 +4619,7 @@ local function CreateTab(window, config)
 	})
 
 	RegisterTheme(page, { ScrollBarImageColor3 = "Border" })
-	Padding(page, 14, 20, 14, 14)
+	local pagePadding = Padding(page, 14, 20, 14, 14)
 	ListLayout(page, 12)
 
 	tab.Button = button
@@ -4135,6 +4628,7 @@ local function CreateTab(window, config)
 	tab.Index = index
 	tab.Title = tostring(config.Title or ("Tab " .. index))
 	tab.IsSettings = config.IsSettings == true
+	tab.PagePadding = pagePadding
 
 	tab.Maid:Give(button)
 	tab.Maid:Give(page)
@@ -4163,11 +4657,50 @@ local function CreateTab(window, config)
 	function tab:SetTitle(text)
 		self.Title = tostring(text or "")
 		titleLabel.Text = self.Title
+		button:SetAttribute("Tooltip", self.Title)
+		return self
+	end
+
+	function tab:_SetSidebarCollapsed(collapsed)
+		self.SidebarCollapsed = collapsed == true
+		titleLabel.Visible = not self.SidebarCollapsed
+
+		if self.SidebarCollapsed then
+			iconHolder.AnchorPoint = Vector2.new(0.5, 0.5)
+			iconHolder.Position = UDim2.fromScale(0.5, 0.5)
+		else
+			iconHolder.AnchorPoint = Vector2.new(0, 0.5)
+			iconHolder.Position = UDim2.new(0, 10, 0.5, 0)
+		end
+
+		return self
+	end
+
+	function tab:_SetMobile(mobile)
+		self.Mobile = mobile == true
+		button.Size = UDim2.new(1, 0, 0, self.Mobile and 46 or 42)
+		pagePadding.PaddingTop = UDim.new(0, self.Mobile and 10 or 14)
+		pagePadding.PaddingBottom = UDim.new(0, self.Mobile and 14 or 20)
+		pagePadding.PaddingLeft = UDim.new(0, self.Mobile and 10 or 14)
+		pagePadding.PaddingRight = UDim.new(0, self.Mobile and 10 or 14)
 		return self
 	end
 
 	function tab:SetIcon(icon)
-		iconLabel.Text = ICONS[tostring(icon or ""):lower()] or ICONS.default
+		local replacementKind = ResolveTabIcon(icon, self.Title)
+		if replacementKind == iconKind then
+			return self
+		end
+
+		iconKind = replacementKind
+		iconHolder:Destroy()
+		iconHolder, iconParts = CreateLineGlyph(button, iconKind, 20, button.ZIndex + 1)
+		iconHolder.Name = "Icon"
+		RegisterGlyphTheme(iconParts, function(theme)
+			return IsSelected() and theme.Accent or theme.SubText
+		end)
+		SetGlyphColor(iconParts, IsSelected() and T("Accent") or T("SubText"))
+		self:_SetSidebarCollapsed(self.SidebarCollapsed)
 		return self
 	end
 
@@ -4175,11 +4708,13 @@ local function CreateTab(window, config)
 		if selected then
 			Tween(button, { BackgroundTransparency = 0, BackgroundColor3 = T("ElementHover") }, SPEED.Fast)
 			Tween(titleLabel, { TextColor3 = T("Text") }, SPEED.Fast)
-			Tween(iconLabel, { TextColor3 = T("Accent") }, SPEED.Fast)
+			Tween(indicator, { BackgroundTransparency = 0 }, SPEED.Fast)
+			SetGlyphColor(iconParts, T("Accent"))
 		else
 			Tween(button, { BackgroundTransparency = 1 }, SPEED.Fast)
 			Tween(titleLabel, { TextColor3 = T("SubText") }, SPEED.Fast)
-			Tween(iconLabel, { TextColor3 = T("SubText") }, SPEED.Fast)
+			Tween(indicator, { BackgroundTransparency = 1 }, SPEED.Fast)
+			SetGlyphColor(iconParts, T("SubText"))
 		end
 	end
 
@@ -4240,6 +4775,10 @@ local function CreateTab(window, config)
 			Tween(button, { BackgroundTransparency = 1 }, SPEED.Fast)
 		end
 	end))
+
+	button:SetAttribute("Tooltip", tab.Title)
+	tab:_SetSidebarCollapsed(window.SidebarCollapsed)
+	tab:_SetMobile(window.Mobile)
 
 	AttachComponentAPI(tab)
 
@@ -4392,6 +4931,16 @@ local function CreateWindowInternal(config)
 		tabWidth = 112
 	end
 
+	window.ExpandedTabWidth = tabWidth
+	window.CollapsedTabWidth = IsTouchDevice() and 60 or 58
+	window.Mobile = IsTouchDevice() or width < 470
+	window.SidebarCollapsed = config.SidebarCollapsed == true
+		or config.Collapsed == true
+		or window.Mobile
+	window.SidebarManuallySet = config.SidebarCollapsed ~= nil or config.Collapsed ~= nil
+
+	local initialSidebarWidth = window.SidebarCollapsed and window.CollapsedTabWidth or tabWidth
+
 	local rootOffset = GetRootOffset()
 
 	local defaultPosition = UDim2.fromOffset(
@@ -4533,33 +5082,47 @@ local function CreateWindowInternal(config)
 		titleLabel.Size = UDim2.new(1, -140, 1, 0)
 	end
 
-	local function HeaderButton(glyph, offset, callback)
+	local function HeaderButton(kind, offset, callback)
 		local button = New("TextButton", {
-			Name = "HeaderButton",
+			Name = kind == "close" and "CloseButton" or "MinimizeButton",
 			Parent = header,
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, offset, 0.5, 0),
 			Size = UDim2.fromOffset(28, 28),
 			BackgroundColor3 = T("Element"),
-			BackgroundTransparency = 1,
+			BackgroundTransparency = 0.55,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
-			Font = FONT_BOLD,
-			Text = glyph,
-			TextColor3 = T("SubText"),
-			TextSize = 14,
+			Text = "",
 			ZIndex = 103,
 		})
 
 		Corner(button, 8)
-		RegisterTheme(button, { BackgroundColor3 = "Element", TextColor3 = "SubText" })
+		Stroke(button, "Border", 1, 0.35)
+		RegisterTheme(button, { BackgroundColor3 = "Element" })
+
+		local glyph, glyphParts = CreateLineGlyph(button, kind, kind == "close" and 14 or 15, 104)
+		glyph.AnchorPoint = Vector2.new(0.5, 0.5)
+		glyph.Position = UDim2.fromScale(0.5, 0.5)
+		RegisterGlyphTheme(glyphParts, "SubText")
 
 		window.Maid:Give(button.MouseEnter:Connect(function()
-			Tween(button, { BackgroundTransparency = 0, TextColor3 = T("Text") }, SPEED.Fast)
+			local hoverColor = kind == "close" and Color3.fromRGB(210, 62, 62) or T("ElementHover")
+			Tween(button, { BackgroundTransparency = 0, BackgroundColor3 = hoverColor }, SPEED.Fast)
+			SetGlyphColor(glyphParts, kind == "close" and Color3.fromRGB(255, 255, 255) or T("Text"))
 		end))
 
 		window.Maid:Give(button.MouseLeave:Connect(function()
-			Tween(button, { BackgroundTransparency = 1, TextColor3 = T("SubText") }, SPEED.Fast)
+			Tween(button, { BackgroundTransparency = 0.55, BackgroundColor3 = T("Element"), Rotation = 0 }, SPEED.Fast)
+			SetGlyphColor(glyphParts, T("SubText"))
+		end))
+
+		window.Maid:Give(button.MouseButton1Down:Connect(function()
+			Tween(button, { Rotation = kind == "close" and 8 or 0, Size = UDim2.fromOffset(26, 26) }, SPEED.Fast)
+		end))
+
+		window.Maid:Give(button.MouseButton1Up:Connect(function()
+			Tween(button, { Rotation = 0, Size = UDim2.fromOffset(28, 28) }, SPEED.Fast)
 		end))
 
 		window.Maid:Give(button.MouseButton1Click:Connect(callback))
@@ -4567,11 +5130,11 @@ local function CreateWindowInternal(config)
 		return button
 	end
 
-	HeaderButton(GLYPH.Close, -10, function()
+	HeaderButton("close", -10, function()
 		window:Hide()
 	end)
 
-	HeaderButton(GLYPH.Minimize, -44, function()
+	HeaderButton("minimize", -44, function()
 		window:Hide()
 	end)
 
@@ -4591,7 +5154,7 @@ local function CreateWindowInternal(config)
 		BackgroundColor3 = T("Header"),
 		BackgroundTransparency = 0.35,
 		BorderSizePixel = 0,
-		Size = UDim2.new(0, tabWidth, 1, 0),
+		Size = UDim2.new(0, initialSidebarWidth, 1, 0),
 		ZIndex = 100,
 	})
 
@@ -4615,7 +5178,7 @@ local function CreateWindowInternal(config)
 		Parent = sidebar,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 1, 0),
+		Size = UDim2.new(1, 0, 1, -44),
 		CanvasSize = UDim2.new(0, 0, 0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 2,
@@ -4625,15 +5188,37 @@ local function CreateWindowInternal(config)
 	})
 
 	RegisterTheme(tabList, { ScrollBarImageColor3 = "Border" })
-	Padding(tabList, 10, 10, 8, 8)
+	local tabPadding = Padding(tabList, 10, 8, 8, 8)
 	ListLayout(tabList, 6)
+
+	local collapseButton = New("TextButton", {
+		Name = "CollapseSidebar",
+		Parent = sidebar,
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -8),
+		Size = UDim2.new(1, -16, 0, 30),
+		BackgroundColor3 = T("Element"),
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "",
+		ZIndex = 102,
+	})
+	Corner(collapseButton, 8)
+	Stroke(collapseButton, "Border", 1, 0.35)
+	RegisterTheme(collapseButton, { BackgroundColor3 = "Element" })
+
+	local collapseGlyph, collapseGlyphParts = CreateLineGlyph(collapseButton, "chevron-right", 14, 103)
+	collapseGlyph.AnchorPoint = Vector2.new(0.5, 0.5)
+	collapseGlyph.Position = UDim2.fromScale(0.5, 0.5)
+	RegisterGlyphTheme(collapseGlyphParts, "SubText")
 
 	local content = New("Frame", {
 		Name = "Content",
 		Parent = body,
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(tabWidth, 0),
-		Size = UDim2.new(1, -tabWidth, 1, 0),
+		Position = UDim2.fromOffset(initialSidebarWidth, 0),
+		Size = UDim2.new(1, -initialSidebarWidth, 1, 0),
 		ClipsDescendants = true,
 		ZIndex = 100,
 	})
@@ -4642,8 +5227,20 @@ local function CreateWindowInternal(config)
 	window.TabList = tabList
 	window.Content = content
 	window.Sidebar = sidebar
+	window.CollapseButton = collapseButton
 
 	window.Maid:Give(main)
+	window.Maid:Give(collapseButton.MouseEnter:Connect(function()
+		Tween(collapseButton, { BackgroundTransparency = 0 }, SPEED.Fast)
+		SetGlyphColor(collapseGlyphParts, T("Text"))
+	end))
+	window.Maid:Give(collapseButton.MouseLeave:Connect(function()
+		Tween(collapseButton, { BackgroundTransparency = 0.35 }, SPEED.Fast)
+		SetGlyphColor(collapseGlyphParts, T("SubText"))
+	end))
+	window.Maid:Give(collapseButton.MouseButton1Click:Connect(function()
+		window:ToggleSidebar()
+	end))
 
 	-- Dragging ---------------------------------------------------
 	MakeDraggable(main, header, window.Maid, {
@@ -4672,6 +5269,49 @@ local function CreateWindowInternal(config)
 	end
 
 	window.NewTab = window.AddTab
+
+	function window:SetSidebarCollapsed(state, instant, automatic)
+		self.SidebarCollapsed = state == true
+		if not automatic then
+			self.SidebarManuallySet = true
+		end
+
+		local targetWidth = self.SidebarCollapsed and self.CollapsedTabWidth or self.ExpandedTabWidth
+		local sidebarSize = UDim2.new(0, targetWidth, 1, 0)
+		local contentPosition = UDim2.fromOffset(targetWidth, 0)
+		local contentSize = UDim2.new(1, -targetWidth, 1, 0)
+
+		if instant or not Settings.Animations then
+			sidebar.Size = sidebarSize
+			content.Position = contentPosition
+			content.Size = contentSize
+			collapseGlyph.Rotation = self.SidebarCollapsed and 0 or 180
+		else
+			Tween(sidebar, { Size = sidebarSize }, SPEED.Normal, Enum.EasingStyle.Quart)
+			Tween(content, { Position = contentPosition, Size = contentSize }, SPEED.Normal, Enum.EasingStyle.Quart)
+			Tween(collapseGlyph, { Rotation = self.SidebarCollapsed and 0 or 180 }, SPEED.Normal)
+		end
+
+		tabPadding.PaddingLeft = UDim.new(0, self.SidebarCollapsed and 6 or 8)
+		tabPadding.PaddingRight = UDim.new(0, self.SidebarCollapsed and 6 or 8)
+		tabList.ScrollBarThickness = self.SidebarCollapsed and 0 or 2
+
+		for _, tab in ipairs(self.Tabs) do
+			if tab and typeof(tab._SetSidebarCollapsed) == "function" then
+				tab:_SetSidebarCollapsed(self.SidebarCollapsed)
+			end
+		end
+
+		return self
+	end
+
+	function window:ToggleSidebar()
+		return self:SetSidebarCollapsed(not self.SidebarCollapsed)
+	end
+
+	function window:IsSidebarCollapsed()
+		return self.SidebarCollapsed == true
+	end
 
 	function window:SelectTab(target)
 		local tab = target
@@ -4775,17 +5415,51 @@ local function CreateWindowInternal(config)
 		return self
 	end
 
+	function window:_ApplyResponsiveLayout(instant)
+		local currentViewport = GetViewport()
+		local maxWidth = math.max(240, currentViewport.X - 12)
+		local maxHeight = math.max(220, currentViewport.Y - 12)
+		local minimumWidth = math.min(300, maxWidth)
+		local minimumHeight = math.min(260, maxHeight)
+		local targetWidth = Clamp(requestedSize.X.Offset, minimumWidth, maxWidth)
+		local targetHeight = Clamp(requestedSize.Y.Offset, minimumHeight, maxHeight)
+		local targetSize = UDim2.fromOffset(math.floor(targetWidth), math.floor(targetHeight))
+
+		if instant or not Settings.Animations then
+			main.Size = targetSize
+		else
+			Tween(main, { Size = targetSize }, SPEED.Normal, Enum.EasingStyle.Quart)
+		end
+
+		self.Mobile = IsTouchDevice() or targetWidth < 470
+		for _, tab in ipairs(self.Tabs) do
+			if tab and typeof(tab._SetMobile) == "function" then
+				tab:_SetMobile(self.Mobile)
+			end
+		end
+
+		if not self.SidebarManuallySet then
+			self:SetSidebarCollapsed(self.Mobile, instant, true)
+		end
+
+		local offset = GetRootOffset()
+		self.DefaultSize = targetSize
+		self.DefaultPosition = UDim2.fromOffset(
+			math.floor((currentViewport.X - targetWidth) / 2 - offset.X),
+			math.floor((currentViewport.Y - targetHeight) / 2 - offset.Y)
+		)
+
+		if not self.PositionCustomised then
+			main.Position = self.DefaultPosition
+		end
+
+		return self
+	end
+
 	function window:SetSize(size)
 		if typeof(size) == "UDim2" then
-			local limitX = GetViewport().X - 24
-			local limitY = GetViewport().Y - 24
-
-			Tween(main, {
-				Size = UDim2.fromOffset(
-					math.min(size.X.Offset, limitX),
-					math.min(size.Y.Offset, limitY)
-				),
-			}, SPEED.Normal)
+			requestedSize = size
+			self:_ApplyResponsiveLayout(false)
 		end
 
 		return self
@@ -4867,6 +5541,23 @@ local function CreateWindowInternal(config)
 	end)
 
 	window.PositionCustomised = typeof(Settings.Position) == "UDim2"
+	window:SetSidebarCollapsed(window.SidebarCollapsed, true, true)
+	window:_ApplyResponsiveLayout(true)
+
+	local responsiveQueued = false
+	window.Maid:Give(ScreenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if responsiveQueued or window.Destroyed then
+			return
+		end
+
+		responsiveQueued = true
+		task.defer(function()
+			responsiveQueued = false
+			if not window.Destroyed then
+				window:_ApplyResponsiveLayout(true)
+			end
+		end)
+	end))
 
 	Library.Window = window
 	table.insert(Library.Windows, window)
