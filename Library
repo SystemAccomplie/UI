@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 --==================================================
 
 local LIB_NAME       = "CM UI Library"
-local LIB_VERSION    = "1.2.0"
+local LIB_VERSION    = "1.3.0"
 local GUI_NAME       = "CM_UI_LIBRARY"
 local ROOT_FOLDER    = "CM_UI"
 local CONFIG_FOLDER  = "CM_UI/configs"
@@ -1817,7 +1817,9 @@ end
 local function EncodeValue(value)
 	local valueType = typeof(value)
 
-	if valueType == "Color3" then
+	if value == nil then
+		return { __cm = "Nil" }
+	elseif valueType == "Color3" then
 		return {
 			__cm = "Color3",
 			R = math.floor(value.R * 255 + 0.5),
@@ -1860,7 +1862,9 @@ local function DecodeValue(value)
 
 	local marker = rawget(value, "__cm")
 
-	if marker == "Color3" then
+	if marker == "Nil" then
+		return nil
+	elseif marker == "Color3" then
 		return Color3.fromRGB(
 			tonumber(value.R) or 255,
 			tonumber(value.G) or 255,
@@ -1906,7 +1910,56 @@ local function DecodeValue(value)
 	return output
 end
 
+local function IsConfigValueSerializable(value, visited)
+	local valueType = typeof(value)
+
+	if value == nil
+		or valueType == "boolean"
+		or valueType == "string"
+		or valueType == "Color3"
+		or valueType == "EnumItem"
+		or valueType == "UDim2"
+		or valueType == "Vector2"
+	then
+		return true
+	end
+
+	if valueType == "number" then
+		return value == value and value ~= math.huge and value ~= -math.huge
+	end
+
+	if valueType ~= "table" then
+		return false
+	end
+
+	visited = visited or {}
+
+	if visited[value] then
+		return false
+	end
+
+	visited[value] = true
+
+	for key, entry in pairs(value) do
+		local keyType = typeof(key)
+
+		if keyType ~= "string" and keyType ~= "number" and keyType ~= "boolean" then
+			visited[value] = nil
+			return false
+		end
+
+		if not IsConfigValueSerializable(entry, visited) then
+			visited[value] = nil
+			return false
+		end
+	end
+
+	visited[value] = nil
+	return true
+end
+
 local InterfaceListeners = {}
+local Config = nil
 
 local function OnInterfaceChanged(listener)
 	table.insert(InterfaceListeners, listener)
@@ -1919,6 +1972,10 @@ local function FireInterfaceChanged()
 end
 
 local function SaveInterface()
+	if Config and Config.Loading then
+		return false, "load in progress"
+	end
+
 	if not FS.Available() then
 		return false
 	end
@@ -1965,12 +2022,59 @@ local function ReadInterface()
 	return nil
 end
 
-local Config = {}
+local WINDOWS_RESERVED_NAMES = {
+	CON = true, PRN = true, AUX = true, NUL = true,
+	COM1 = true, COM2 = true, COM3 = true, COM4 = true, COM5 = true,
+	COM6 = true, COM7 = true, COM8 = true, COM9 = true,
+	LPT1 = true, LPT2 = true, LPT3 = true, LPT4 = true, LPT5 = true,
+	LPT6 = true, LPT7 = true, LPT8 = true, LPT9 = true,
+}
+
+local function NormalizeConfigName(name)
+	name = tostring(name or Settings.ConfigName or "default")
+	name = name:gsub("^%s+", ""):gsub("%s+$", "")
+	name = name:gsub("[<>:\"/\\|%?%*%c]", "_")
+	name = name:gsub("^%.*", ""):gsub("[%. ]+$", "")
+
+	if name == "" then
+		name = "default"
+	end
+
+	name = name:sub(1, 64)
+
+	if WINDOWS_RESERVED_NAMES[name:upper()] then
+		name = "_" .. name
+	end
+
+	return name
+end
+
+local function IsPersistableOption(id, option)
+	return typeof(id) == "string"
+		and id:sub(1, 4) ~= "__CM"
+		and typeof(option) == "table"
+		and option.Save ~= false
+		and typeof(option.SetValue) == "function"
+end
+
+Config = {
+	Loading = false,
+	LastLoadReport = nil,
+	LastSaveReport = nil,
+}
 Library.Config = Config
 Library.SaveManager = Config
 
 function Config:GetPath(name)
-	return CONFIG_FOLDER .. "/" .. tostring(name) .. ".json"
+	return CONFIG_FOLDER .. "/" .. NormalizeConfigName(name) .. ".json"
+end
+
+function Config:NormalizeName(name)
+	return NormalizeConfigName(name)
+end
+
+function Config:IsLoading()
+	return self.Loading == true
 end
 
 function Config:GetConfigs()
@@ -1994,10 +2098,10 @@ function Config:GetConfigs()
 end
 
 function Config:Save(name)
-	name = tostring(name or Settings.ConfigName or "default")
+	name = NormalizeConfigName(name)
 
-	if name == "" then
-		name = "default"
+	if self.Loading then
+		return false, "load in progress"
 	end
 
 	if not FS.Available() then
@@ -2013,7 +2117,9 @@ function Config:Save(name)
 	FS.EnsureFolder(CONFIG_FOLDER)
 
 	local data = {
+		Schema = 2,
 		Version = LIB_VERSION,
+		SavedAt = os.time(),
 		Options = {},
 		Interface = {
 			Theme        = Settings.Theme,
@@ -2025,8 +2131,11 @@ function Config:Save(name)
 		},
 	}
 
+	local savedCount = 0
+	local skippedCount = 0
+
 	for id, option in pairs(Library.Options) do
-		if option.Save ~= false then
+		if IsPersistableOption(id, option) and IsConfigValueSerializable(option.Value) then
 			local entry = {
 				Type = option.Type,
 				Value = EncodeValue(option.Value),
@@ -2041,8 +2150,17 @@ function Config:Save(name)
 			end
 
 			data.Options[id] = entry
+			savedCount = savedCount + 1
+		elseif option.Save ~= false and id:sub(1, 4) ~= "__CM" then
+			skippedCount = skippedCount + 1
 		end
 	end
+
+	self.LastSaveReport = {
+		Name = name,
+		Saved = savedCount,
+		Skipped = skippedCount,
+	}
 
 	local ok, encoded = pcall(function()
 		return HttpService:JSONEncode(data)
@@ -2060,11 +2178,21 @@ function Config:Save(name)
 		SaveInterface()
 	end
 
-	return written
+	return written, self.LastSaveReport
 end
 
-function Config:Load(name)
-	name = tostring(name or Settings.ConfigName or "default")
+function Config:Load(name, options)
+	if typeof(name) == "table" then
+		options = name
+		name = nil
+	end
+
+	name = NormalizeConfigName(name)
+	options = typeof(options) == "table" and options or {}
+
+	if self.Loading then
+		return false, "load in progress"
+	end
 
 	local raw = FS.Read(self:GetPath(name))
 
@@ -2086,35 +2214,61 @@ function Config:Load(name)
 		return false, "decode failed"
 	end
 
+	local report = {
+		Name = name,
+		Restored = 0,
+		Skipped = 0,
+		Failed = 0,
+		Silent = options.Silent == true,
+	}
+
+	self.Loading = true
+	Library.ConfigLoading = true
+	local restoredOptions = {}
+
 	if typeof(data.Options) == "table" then
 		for id, entry in pairs(data.Options) do
 			local option = Library.Options[id]
 
-			-- Entries without a stored value are skipped so callbacks are
-			-- never fired with nil.
-			if option and typeof(entry) == "table" and entry.Value ~= nil then
+			if IsPersistableOption(id, option)
+				and typeof(entry) == "table"
+				and entry.Value ~= nil
+				and (entry.Type == nil or option.Type == entry.Type)
+			then
 				local value = DecodeValue(entry.Value)
 
-				local success = pcall(function()
+				local success, restoreError = pcall(function()
 					if option.Type == "Keybind" then
-						option:SetValue(value, entry.Mode)
+						option:SetValue(value, entry.Mode, true)
 					elseif option.Type == "Colorpicker" then
 						if typeof(value) == "Color3" then
-							option:SetValueRGB(value, tonumber(entry.Transparency))
+							option:SetValueRGB(value, tonumber(entry.Transparency), true)
+						else
+							error("invalid Color3 value")
 						end
 					else
-						option:SetValue(value)
+						option:SetValue(value, true)
 					end
 				end)
 
-				if not success then
-					warn("[CM UI] Failed to restore option:", id)
+				if success then
+					report.Restored = report.Restored + 1
+					table.insert(restoredOptions, option)
+				else
+					report.Failed = report.Failed + 1
+					warn("[CM UI] Failed to restore option:", id, restoreError)
 				end
+			else
+				report.Skipped = report.Skipped + 1
 			end
 		end
 	end
 
-	if typeof(data.Interface) == "table" then
+	-- Set this before interface listeners run so the built-in Settings tab
+	-- refreshes its Config Name field with the config that was actually loaded.
+	Settings.ConfigName = name
+
+	if options.LoadInterface ~= false and typeof(data.Interface) == "table" then
 		local interface = data.Interface
 
 		if interface.Theme then
@@ -2122,11 +2276,11 @@ function Config:Load(name)
 		end
 
 		if tonumber(interface.Scale) then
-			Settings.Scale = tonumber(interface.Scale)
+			Settings.Scale = Clamp(tonumber(interface.Scale), 0.5, 2)
 		end
 
 		if tonumber(interface.Transparency) then
-			Settings.Transparency = tonumber(interface.Transparency)
+			Settings.Transparency = Clamp(tonumber(interface.Transparency), 0, 0.9)
 		end
 
 		if typeof(interface.Animations) == "boolean" then
@@ -2154,13 +2308,38 @@ function Config:Load(name)
 		FireInterfaceChanged()
 	end
 
-	Settings.ConfigName = name
+	-- All values and interface settings are installed before callbacks run.
+	-- Dependent controls see one consistent snapshot, and callback-triggered
+	-- saves stay blocked for the entire load transaction.
+	if not report.Silent then
+		for _, option in ipairs(restoredOptions) do
+			if option.Type == "Keybind" then
+				SafeCallback(option.ChangedCallback, option.Value)
 
-	return true
+				for _, callback in ipairs(option._Changed or {}) do
+					SafeCallback(callback, option.Value)
+				end
+			elseif option.Type == "Colorpicker" then
+				option:_FireChanged(option.Value, option.Transparency)
+			else
+				option:_FireChanged(option.Value)
+			end
+		end
+	end
+
+	self.Loading = false
+	Library.ConfigLoading = false
+	self.LastLoadReport = report
+
+	return true, report
 end
 
 function Config:Delete(name)
-	name = tostring(name or Settings.ConfigName or "default")
+	name = NormalizeConfigName(name)
+
+	if self.Loading then
+		return false, "load in progress"
+	end
 
 	local path = self:GetPath(name)
 
@@ -2179,10 +2358,14 @@ function Config:Delete(name)
 end
 
 function Config:SetAutoLoad(name)
+	if self.Loading then
+		return false, "load in progress"
+	end
+
 	if name == nil then
 		Settings.AutoLoad = nil
 	else
-		Settings.AutoLoad = tostring(name)
+		Settings.AutoLoad = NormalizeConfigName(name)
 	end
 
 	SaveInterface()
@@ -2194,22 +2377,23 @@ function Config:GetAutoLoad()
 	return Settings.AutoLoad
 end
 
-function Config:LoadAutoLoad()
+function Config:LoadAutoLoad(options)
 	if not Settings.AutoLoad or Settings.AutoLoad == "" then
-		return false
+		return false, "not set"
 	end
 
-	local loaded = self:Load(Settings.AutoLoad)
+	local autoLoadName = Settings.AutoLoad
+	local loaded, result = self:Load(autoLoadName, options)
 
 	if loaded then
 		Library:Notify({
 			Title = "Configuration",
-			Content = ("Auto loaded '%s'."):format(Settings.AutoLoad),
+			Content = ("Auto loaded '%s'."):format(autoLoadName),
 			Duration = 3,
 		})
 	end
 
-	return loaded
+	return loaded, result
 end
 
 --==================================================
@@ -3870,7 +4054,7 @@ function Elements.Colorpicker(parent, id, config, owner)
 		end)
 	end
 
-	function object:SetValueRGB(color, transparency)
+	function object:SetValueRGB(color, transparency, silent)
 		if typeof(color) == "Color3" then
 			hue, saturation, value = color:ToHSV()
 		end
@@ -3879,14 +4063,14 @@ function Elements.Colorpicker(parent, id, config, owner)
 			self.Transparency = Clamp(tonumber(transparency), 0, 1)
 		end
 
-		Render()
+		Render(silent)
 
 		return self
 	end
 
-	function object:SetValue(newValue, transparency)
+	function object:SetValue(newValue, transparency, silent)
 		if typeof(newValue) == "Color3" then
-			return self:SetValueRGB(newValue, transparency)
+			return self:SetValueRGB(newValue, transparency, silent)
 		end
 
 		if typeof(newValue) == "table" then
@@ -3898,7 +4082,7 @@ function Elements.Colorpicker(parent, id, config, owner)
 				self.Transparency = Clamp(tonumber(transparency), 0, 1)
 			end
 
-			Render()
+			Render(silent)
 		end
 
 		return self
@@ -3906,9 +4090,9 @@ function Elements.Colorpicker(parent, id, config, owner)
 
 	object.Set = object.SetValue
 
-	function object:SetTransparency(transparency)
+	function object:SetTransparency(transparency, silent)
 		self.Transparency = Clamp(tonumber(transparency) or 0, 0, 1)
-		Render()
+		Render(silent)
 		return self
 	end
 
@@ -4066,7 +4250,7 @@ function Elements.Keybind(parent, id, config, owner)
 		keyButton.Text = picking and "..." or DisplayKeyName(object.Value)
 	end
 
-	function object:SetValue(key, mode)
+	function object:SetValue(key, mode, silent)
 		local resolved, name = ResolveKey(key)
 
 		currentKey = resolved
@@ -4088,10 +4272,12 @@ function Elements.Keybind(parent, id, config, owner)
 
 		Render()
 
-		SafeCallback(self.ChangedCallback, name)
+		if not silent then
+			SafeCallback(self.ChangedCallback, name)
 
-		for _, callback in ipairs(self._Changed) do
-			SafeCallback(callback, name)
+			for _, callback in ipairs(self._Changed) do
+				SafeCallback(callback, name)
+			end
 		end
 
 		return self
@@ -4099,8 +4285,8 @@ function Elements.Keybind(parent, id, config, owner)
 
 	object.Set = object.SetValue
 
-	function object:SetMode(mode)
-		return self:SetValue(self.Value, mode)
+	function object:SetMode(mode, silent)
+		return self:SetValue(self.Value, mode, silent)
 	end
 
 	local function FireClicked()
@@ -4203,7 +4389,7 @@ function Elements.Keybind(parent, id, config, owner)
 		end
 	end))
 
-	object:SetValue(config.Default, config.Mode)
+	object:SetValue(config.Default, config.Mode, true)
 
 	if id then
 		RegisterOption(id, object)
@@ -5630,8 +5816,15 @@ local function SyncSettingsUI()
 	if keyOption then
 		keyOption:SetValue(
 			typeof(Settings.MinimizeKey) == "EnumItem" and Settings.MinimizeKey.Name or "None",
-			"Always"
+			"Always",
+			true
 		)
+	end
+
+	local configNameOption = Library.Options.__CMConfigName
+
+	if configNameOption then
+		configNameOption:SetValue(Settings.ConfigName or "", true)
 	end
 
 	local autoLoadOption = Library.Options.__CMAutoLoad
