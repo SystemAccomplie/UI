@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 --==================================================
 
 local LIB_NAME       = "CM UI Library"
-local LIB_VERSION    = "1.3.0"
+local LIB_VERSION    = "1.5.0"
 local GUI_NAME       = "CM_UI_LIBRARY"
 local ROOT_FOLDER    = "CM_UI"
 local CONFIG_FOLDER  = "CM_UI/configs"
@@ -983,8 +983,14 @@ end
 
 local Library = {}
 
+local executionId = tostring(os.clock())
+pcall(function()
+	executionId = HttpService:GenerateGUID(false)
+end)
+
 Library.Name          = LIB_NAME
 Library.Version       = LIB_VERSION
+Library.ExecutionId   = executionId
 Library.Options       = {}
 Library.Flags         = {}
 Library.Settings      = Settings
@@ -993,6 +999,8 @@ Library.Windows       = {}
 Library.Notifications = {}
 Library.Dialogs       = {}
 Library.Unloaded      = false
+Library.Unloading     = false
+Library.UnloadCallbacks = {}
 
 local LibraryMaid = Maid.new()
 
@@ -1070,7 +1078,7 @@ local function CleanupPreviousInstances()
 			and typeof(previous.Destroy) == "function"
 		then
 			pcall(function()
-				previous:Destroy()
+				previous:Destroy("reexecute")
 			end)
 		end
 
@@ -1796,6 +1804,19 @@ local function RegisterOption(id, option)
 	Library.Options[id] = option
 	Library.Flags[id] = option
 
+	-- Auto Load waits for a short idle period after user options are
+	-- registered. This prevents a startup config from loading before the
+	-- rest of the hub has finished creating its controls.
+	local configManager = Library.Config
+
+	if id:sub(1, 4) ~= "__CM"
+		and option.Save ~= false
+		and configManager
+		and typeof(configManager.QueueAutoLoad) == "function"
+	then
+		configManager:QueueAutoLoad()
+	end
+
 	return option
 end
 
@@ -1972,6 +1993,10 @@ local function FireInterfaceChanged()
 end
 
 local function SaveInterface()
+	if Library.Unloading then
+		return false, "library unloading"
+	end
+
 	if Config and Config.Loading then
 		return false, "load in progress"
 	end
@@ -2061,6 +2086,11 @@ Config = {
 	Loading = false,
 	LastLoadReport = nil,
 	LastSaveReport = nil,
+	AutoLoadDelay = 0.6,
+	AutoLoadScheduled = false,
+	AutoLoadAttempted = false,
+	AutoLoadLoaded = false,
+	_AutoLoadGeneration = 0,
 }
 Library.Config = Config
 Library.SaveManager = Config
@@ -2075,6 +2105,51 @@ end
 
 function Config:IsLoading()
 	return self.Loading == true
+end
+
+function Config:CancelPendingAutoLoad()
+	self._AutoLoadGeneration = (self._AutoLoadGeneration or 0) + 1
+	self.AutoLoadScheduled = false
+	return self
+end
+
+function Config:GetAutoLoadState()
+	return {
+		Name = Settings.AutoLoad,
+		Scheduled = self.AutoLoadScheduled == true,
+		Attempted = self.AutoLoadAttempted == true,
+		Loaded = self.AutoLoadLoaded == true,
+	}
+end
+
+function Config:QueueAutoLoad()
+	if Library.Unloading
+		or self.Loading
+		or self.AutoLoadAttempted
+		or not Settings.AutoLoad
+		or Settings.AutoLoad == ""
+	then
+		return false
+	end
+
+	self._AutoLoadGeneration = (self._AutoLoadGeneration or 0) + 1
+	local generation = self._AutoLoadGeneration
+	self.AutoLoadScheduled = true
+
+	task.delay(math.max(tonumber(self.AutoLoadDelay) or 0.6, 0), function()
+		if generation ~= self._AutoLoadGeneration
+			or self.AutoLoadAttempted
+			or not Settings.AutoLoad
+			or Settings.AutoLoad == ""
+		then
+			return
+		end
+
+		self.AutoLoadScheduled = false
+		self:LoadAutoLoad()
+	end)
+
+	return true
 end
 
 function Config:GetConfigs()
@@ -2099,6 +2174,10 @@ end
 
 function Config:Save(name)
 	name = NormalizeConfigName(name)
+
+	if Library.Unloading then
+		return false, "library unloading"
+	end
 
 	if self.Loading then
 		return false, "load in progress"
@@ -2189,6 +2268,10 @@ function Config:Load(name, options)
 
 	name = NormalizeConfigName(name)
 	options = typeof(options) == "table" and options or {}
+
+	if Library.Unloading then
+		return false, "library unloading"
+	end
 
 	if self.Loading then
 		return false, "load in progress"
@@ -2337,6 +2420,10 @@ end
 function Config:Delete(name)
 	name = NormalizeConfigName(name)
 
+	if Library.Unloading then
+		return false, "library unloading"
+	end
+
 	if self.Loading then
 		return false, "load in progress"
 	end
@@ -2351,6 +2438,9 @@ function Config:Delete(name)
 
 	if deleted and Settings.AutoLoad == name then
 		Settings.AutoLoad = nil
+		self:CancelPendingAutoLoad()
+		self.AutoLoadAttempted = false
+		self.AutoLoadLoaded = false
 		SaveInterface()
 	end
 
@@ -2358,9 +2448,17 @@ function Config:Delete(name)
 end
 
 function Config:SetAutoLoad(name)
+	if Library.Unloading then
+		return false, "library unloading"
+	end
+
 	if self.Loading then
 		return false, "load in progress"
 	end
+
+	self:CancelPendingAutoLoad()
+	self.AutoLoadAttempted = false
+	self.AutoLoadLoaded = false
 
 	if name == nil then
 		Settings.AutoLoad = nil
@@ -2378,12 +2476,17 @@ function Config:GetAutoLoad()
 end
 
 function Config:LoadAutoLoad(options)
+	self:CancelPendingAutoLoad()
+	self.AutoLoadAttempted = true
+	self.AutoLoadLoaded = false
+
 	if not Settings.AutoLoad or Settings.AutoLoad == "" then
 		return false, "not set"
 	end
 
 	local autoLoadName = Settings.AutoLoad
 	local loaded, result = self:Load(autoLoadName, options)
+	self.AutoLoadLoaded = loaded == true
 
 	if loaded then
 		Library:Notify({
@@ -2648,6 +2751,14 @@ local function AttachBaseMethods(object, base, owner)
 		base.Element.Visible = state and true or false
 		return self
 	end
+
+	-- Connections, functions, Instances, and cancelable task objects given
+	-- here are cleaned automatically when this control or the library unloads.
+	function object:AddCleanup(item)
+		return self.Maid:Give(item)
+	end
+
+	object.GiveTask = object.AddCleanup
 
 	function object:Destroy()
 		BaseDestroy(self)
@@ -2987,7 +3098,7 @@ function Elements.Toggle(parent, id, config, owner)
 		RegisterOption(id, object)
 	end
 
-	if value then
+	if value and config.FireOnInit ~= false then
 		task.defer(function()
 			if not object.Destroyed then
 				object:_FireChanged(true)
@@ -6108,10 +6219,11 @@ local function BuildSettingsTab(window)
 	})
 
 	configuration:AddToggle("__CMAutoLoad", {
-		Title = "Auto Load",
-		Description = "Automatically load this configuration when the hub starts.",
+		Title = "Auto Load Config",
+		Description = "On the next hub run, automatically apply this saved configuration. Turn it off to stop automatic loading.",
 		Default = Settings.AutoLoad ~= nil and Settings.AutoLoad ~= "",
 		Save = false,
+		FireOnInit = false,
 		Callback = function(state)
 			if state then
 				local name = CurrentConfigName()
@@ -6208,6 +6320,7 @@ function Library:CreateWindow(config)
 	end
 
 	window:SelectTab(1)
+	Config:QueueAutoLoad()
 
 	return window
 end
@@ -6360,11 +6473,90 @@ function Library:GetOption(id)
 	return self.Options[id]
 end
 
-function Library:Destroy()
+-- Register external feature connections/tasks for automatic cleanup.
+-- Supported items match Maid: connections, Instances, functions, and objects
+-- with DoCleaning, Destroy, or Cancel methods.
+function Library:AddCleanup(item)
+	return LibraryMaid:Give(item)
+end
+
+Library.GiveTask = Library.AddCleanup
+Library.Track = Library.AddCleanup
+
+function Library:OnUnload(callback)
+	if typeof(callback) == "function" then
+		table.insert(self.UnloadCallbacks, callback)
+	end
+	return self
+end
+
+function Library:IsCurrent()
+	if self.Unloaded or self.Unloading then
+		return false
+	end
+
+	for _, env in ipairs(GetSharedEnvironments()) do
+		if rawget(env, "CM_UI_LIBRARY") == self then
+			return true
+		end
+	end
+
+	return false
+end
+
+function Library:StopAllFeatures()
+	local stopped = 0
+	local candidates = {}
+
+	for id, option in pairs(self.Options) do
+		if typeof(id) == "string" and id:sub(1, 4) ~= "__CM" and typeof(option) == "table" then
+			if (option.Type == "Toggle" and option.Value == true)
+				or (option.Type == "Keybind" and option.State == true)
+			then
+				table.insert(candidates, option)
+			end
+		end
+	end
+
+	for _, option in ipairs(candidates) do
+		if option.Type == "Toggle" and option.Value == true and typeof(option.SetValue) == "function" then
+				local ok = pcall(function()
+					option:SetValue(false)
+				end)
+
+				if ok then
+					stopped = stopped + 1
+				end
+		elseif option.Type == "Keybind" and option.State == true then
+			option.State = false
+			SafeCallback(option.Callback, false)
+			stopped = stopped + 1
+		end
+	end
+
+	self.LastStoppedFeatureCount = stopped
+	return stopped
+end
+
+function Library:Destroy(reason)
 	if self.Unloaded then
 		return
 	end
 
+	self.Unloading = true
+	self.LastUnloadReason = tostring(reason or "manual")
+
+	if self.Config and typeof(self.Config.CancelPendingAutoLoad) == "function" then
+		self.Config:CancelPendingAutoLoad()
+	end
+
+	self:StopAllFeatures()
+
+	for _, callback in ipairs(self.UnloadCallbacks) do
+		SafeCallback(callback, self.LastUnloadReason)
+	end
+
+	table.clear(self.UnloadCallbacks)
 	self.Unloaded = true
 
 	for index = #self.Dialogs, 1, -1 do
