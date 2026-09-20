@@ -27,6 +27,16 @@ local GuiService       = CloneRef(game:GetService("GuiService"))
 
 local LocalPlayer = Players.LocalPlayer
 
+local VirtualUser = nil
+pcall(function()
+	VirtualUser = CloneRef(game:GetService("VirtualUser"))
+end)
+
+local VirtualInputManager = nil
+pcall(function()
+	VirtualInputManager = CloneRef(game:GetService("VirtualInputManager"))
+end)
+
 --==================================================
 -- CONSTANTS
 --==================================================
@@ -162,11 +172,128 @@ local Settings = {
 	Scale        = 1,
 	Transparency = 0,
 	Animations   = true,
+	AntiAFK      = true,
 	MinimizeKey  = Enum.KeyCode.RightControl,
 	Position     = nil,
 	ConfigName   = "default",
 	AutoLoad     = nil,
 }
+
+--==================================================
+-- ANTI-AFK SYSTEM (20-Minute Kick Prevention)
+--==================================================
+
+local AntiAFK = {
+	Enabled = false,
+	Connection = nil,
+	Thread = nil,
+}
+
+local function SimUserActivity()
+	if VirtualUser then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+		end)
+	end
+
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendMouseMoveEvent(1, 1, game)
+		end)
+	end
+end
+
+function AntiAFK:HookPlayer(player)
+	if not player or not self.Enabled then
+		return
+	end
+
+	if typeof(getconnections) == "function" then
+		pcall(function()
+			for _, conn in ipairs(getconnections(player.Idled)) do
+				if conn.Disable then
+					conn:Disable()
+				elseif conn.Disconnect then
+					conn:Disconnect()
+				end
+			end
+		end)
+	end
+
+	if self.Connection then
+		pcall(function() self.Connection:Disconnect() end)
+		self.Connection = nil
+	end
+
+	local ok, conn = pcall(function()
+		return player.Idled:Connect(function()
+			if self.Enabled then
+				SimUserActivity()
+			end
+		end)
+	end)
+
+	if ok and conn then
+		self.Connection = conn
+	end
+end
+
+function AntiAFK:Start()
+	if self.Enabled then
+		return
+	end
+	self.Enabled = true
+
+	local player = LocalPlayer or Players.LocalPlayer
+	if not player then
+		task.spawn(function()
+			while self.Enabled and not player do
+				player = LocalPlayer or Players.LocalPlayer
+				task.wait(0.5)
+			end
+			if self.Enabled and player then
+				self:HookPlayer(player)
+			end
+		end)
+	else
+		self:HookPlayer(player)
+	end
+
+	if not self.Thread then
+		self.Thread = task.spawn(function()
+			while self.Enabled do
+				task.wait(240)
+				if self.Enabled then
+					SimUserActivity()
+				end
+			end
+			self.Thread = nil
+		end)
+	end
+end
+
+function AntiAFK:Stop()
+	if not self.Enabled then
+		return
+	end
+	self.Enabled = false
+
+	if self.Connection then
+		pcall(function() self.Connection:Disconnect() end)
+		self.Connection = nil
+	end
+
+	self.Thread = nil
+end
+
+function AntiAFK:Set(enabled)
+	if enabled then
+		self:Start()
+	else
+		self:Stop()
+	end
+end
 
 --==================================================
 -- UTILITY FUNCTIONS
@@ -585,11 +712,31 @@ local function ResolveThemeName(name)
 	if ThemeAliases[name] and Themes[ThemeAliases[name]] then
 		return ThemeAliases[name]
 	end
+	local lower = string.lower(name):gsub("%s+", "")
+	for themeName, _ in pairs(Themes) do
+		if string.lower(themeName) == lower then
+			return themeName
+		end
+	end
+	for aliasName, targetTheme in pairs(ThemeAliases) do
+		if string.lower(aliasName) == lower and Themes[targetTheme] then
+			return targetTheme
+		end
+	end
 	return "DarkTheme"
 end
 
 local CurrentThemeName = "DarkTheme"
 local Theme = Themes.DarkTheme
+
+local SPEED = {
+	Fast   = 0.12,
+	Normal = 0.20,
+	Theme  = 0.28,
+	Slow   = 0.34,
+}
+
+local Tween
 
 local function T(key)
 	local value = Theme[key]
@@ -602,7 +749,8 @@ end
 local ThemeRegistry = {}
 local ThemeChangedListeners = {}
 
-local function ApplyThemeTo(instance, map)
+local function ApplyThemeTo(instance, map, animate)
+	local goals = nil
 	for property, key in pairs(map) do
 		local value
 
@@ -613,20 +761,31 @@ local function ApplyThemeTo(instance, map)
 		end
 
 		if value ~= nil then
-			pcall(function()
-				instance[property] = value
-			end)
+			if animate and Settings and Settings.Animations and typeof(value) == "Color3" and typeof(Tween) == "function" and instance.Parent then
+				if not goals then
+					goals = {}
+				end
+				goals[property] = value
+			else
+				pcall(function()
+					instance[property] = value
+				end)
+			end
 		end
+	end
+
+	if goals and typeof(Tween) == "function" then
+		Tween(instance, goals, SPEED.Theme or SPEED.Normal, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 	end
 end
 
 local function RegisterTheme(instance, map)
 	table.insert(ThemeRegistry, { Instance = instance, Map = map })
-	ApplyThemeTo(instance, map)
+	ApplyThemeTo(instance, map, false)
 	return instance
 end
 
-local function ApplyTheme()
+local function ApplyTheme(animate)
 	for index = #ThemeRegistry, 1, -1 do
 		local entry = ThemeRegistry[index]
 		local instance = entry.Instance
@@ -636,7 +795,7 @@ local function ApplyTheme()
 		end)
 
 		if ok and parent ~= nil then
-			ApplyThemeTo(instance, entry.Map)
+			ApplyThemeTo(instance, entry.Map, animate)
 		else
 			table.remove(ThemeRegistry, index)
 		end
@@ -657,25 +816,30 @@ local function SetCustomAccentInternal(color)
 		Theme.Accent = color
 	else
 		Settings.CustomAccent = nil
-		local baseTheme = Themes[CurrentThemeName]
+		local baseTheme = Themes[CurrentThemeName] or Themes.DarkTheme
 		if baseTheme then
 			Theme.Accent = baseTheme.Accent
 		end
 	end
-	ApplyTheme()
+	ApplyTheme(true)
 end
 
 local function SetThemeInternal(name, preserveCustomAccent)
 	local resolved = ResolveThemeName(name)
 	CurrentThemeName = resolved
-	Theme = Themes[resolved]
+	local baseTheme = Themes[resolved] or Themes.DarkTheme
+	local newTheme = {}
+	for k, v in pairs(baseTheme) do
+		newTheme[k] = v
+	end
 	if not preserveCustomAccent then
 		Settings.CustomAccent = nil
 	elseif Settings.CustomAccent and typeof(Settings.CustomAccent) == "Color3" then
-		Theme.Accent = Settings.CustomAccent
+		newTheme.Accent = Settings.CustomAccent
 	end
+	Theme = newTheme
 	Settings.Theme = resolved
-	ApplyTheme()
+	ApplyTheme(true)
 	if typeof(Library) == "table" and Library.Options and Library.Options.__CMCustomAccent then
 		Library.Options.__CMCustomAccent:SetValue(Theme.Accent, 0, true)
 	end
@@ -689,13 +853,7 @@ end
 local ActiveTweens = {}
 local TweenSequence = 0
 
-local SPEED = {
-	Fast   = 0.12,
-	Normal = 0.20,
-	Slow   = 0.34,
-}
-
-local function Tween(object, properties, duration, easingStyle, easingDirection)
+Tween = function(object, properties, duration, easingStyle, easingDirection)
 	if typeof(object) ~= "Instance" then
 		return nil
 	end
@@ -770,7 +928,27 @@ local function Corner(parent, radius)
 	})
 end
 
-local function Stroke(parent, themeKey, thickness, transparency)
+local function IsLightColor(color)
+	return (color.R * 0.299 + color.G * 0.587 + color.B * 0.114) > 0.6
+end
+
+local function GetRimColor(theme, themeKey)
+	local bg = theme.Background or Color3.fromRGB(10, 10, 10)
+	if IsLightColor(bg) then
+		local base = theme[themeKey] or theme.Border
+		return base:Lerp(theme.Text, 0.2)
+	else
+		local accent = theme.Accent or Color3.new(1, 1, 1)
+		local _, s = accent:ToHSV()
+		if s > 0.2 then
+			return Color3.new(1, 1, 1):Lerp(accent, 0.18)
+		else
+			return Color3.fromRGB(255, 255, 255)
+		end
+	end
+end
+
+local function Stroke(parent, themeKey, thickness, transparency, gradientPreset)
 	local stroke = New("UIStroke", {
 		Parent = parent,
 		Thickness = thickness or 1,
@@ -778,7 +956,48 @@ local function Stroke(parent, themeKey, thickness, transparency)
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	})
 
-	RegisterTheme(stroke, { Color = themeKey or "Border" })
+	if gradientPreset then
+		RegisterTheme(stroke, {
+			Color = function(theme)
+				return GetRimColor(theme, themeKey)
+			end,
+		})
+
+		local grad = New("UIGradient", {
+			Parent = stroke,
+			Rotation = typeof(gradientPreset) == "table" and gradientPreset.Rotation or 90,
+		})
+
+		if gradientPreset == "window" or gradientPreset == "rim" then
+			grad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.22),
+				NumberSequenceKeypoint.new(0.3, 0.65),
+				NumberSequenceKeypoint.new(0.8, 0.90),
+				NumberSequenceKeypoint.new(1, 0.98),
+			})
+		elseif gradientPreset == "card" or gradientPreset == "element" then
+			grad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.52),
+				NumberSequenceKeypoint.new(0.4, 0.78),
+				NumberSequenceKeypoint.new(1, 0.96),
+			})
+		elseif gradientPreset == "button" or gradientPreset == "pill" then
+			grad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.30),
+				NumberSequenceKeypoint.new(0.5, 0.70),
+				NumberSequenceKeypoint.new(1, 0.92),
+			})
+		elseif typeof(gradientPreset) == "table" and gradientPreset.Transparency then
+			grad.Transparency = gradientPreset.Transparency
+		else
+			grad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.35),
+				NumberSequenceKeypoint.new(1, 0.92),
+			})
+		end
+	else
+		RegisterTheme(stroke, { Color = themeKey or "Border" })
+	end
 
 	return stroke
 end
@@ -1367,14 +1586,14 @@ local function MakeDraggable(frame, handle, maid, options)
 				local baseX = startPosition.X.Scale * viewport.X
 				local baseY = startPosition.Y.Scale * viewport.Y
 
-				if options.KeepInBounds then
-					local inset = 14
-					newX = Clamp(newX, inset - baseX, math.max(inset, viewport.X - size.X - inset) - baseX)
-					newY = Clamp(newY, inset - baseY, math.max(inset, viewport.Y - size.Y - inset) - baseY)
-				else
-					newX = Clamp(newX, -baseX - size.X + margin, viewport.X - baseX - margin)
-					newY = Clamp(newY, -baseY, viewport.Y - baseY - margin)
-				end
+				local inset = 12
+				local minX = inset - baseX
+				local maxX = math.max(minX, viewport.X - size.X - inset - baseX)
+				local minY = inset - baseY
+				local maxY = math.max(minY, viewport.Y - size.Y - inset - baseY)
+
+				newX = Clamp(newX, minX, maxX)
+				newY = Clamp(newY, minY, maxY)
 			end
 		end
 
@@ -1417,8 +1636,9 @@ local function MakeDraggable(frame, handle, maid, options)
 			return
 		end
 
-		if input == activeInput or (activeInput.UserInputType == Enum.UserInputType.MouseButton1
-			and input.UserInputType == Enum.UserInputType.MouseButton1)
+		if input == activeInput
+			or (activeInput and activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)
+			or (activeInput and activeInput.UserInputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch)
 		then
 			dragging = false
 			activeInput = nil
@@ -2091,7 +2311,7 @@ function Library:Notify(options)
 	})
 
 	Corner(frame, 10)
-	Stroke(frame, "Border")
+	Stroke(frame, "Border", 1, 0, "card")
 	RegisterTheme(frame, { BackgroundColor3 = "Element" })
 
 	-- Only the bottom padding is set here: the content frame carries its own
@@ -2360,7 +2580,7 @@ function Library:Dialog(options)
 	})
 
 	Corner(panel, 12)
-	Stroke(panel, "Border")
+	Stroke(panel, "Border", 1.2, 0, "window")
 	RegisterTheme(panel, { BackgroundColor3 = "Background" })
 	Padding(panel, 16, 16, 16, 16)
 	ListLayout(panel, 10)
@@ -2751,6 +2971,7 @@ local function SaveInterface()
 		Scale        = Settings.Scale,
 		Transparency = Settings.Transparency,
 		Animations   = Settings.Animations,
+		AntiAFK      = Settings.AntiAFK,
 		MinimizeKey  = typeof(Settings.MinimizeKey) == "EnumItem" and Settings.MinimizeKey.Name or nil,
 		Position     = Settings.Position and EncodeValue(Settings.Position) or nil,
 		AutoLoad     = Settings.AutoLoad,
@@ -3316,7 +3537,7 @@ local function CreateBase(parent, config)
 	Corner(element, 10)
 
 	if not config.Transparent then
-		Stroke(element, "Border", 1, 0.12)
+		Stroke(element, "Border", 1, 0, "card")
 		RegisterTheme(element, { BackgroundColor3 = "Element" })
 	end
 
@@ -5149,7 +5370,7 @@ function Elements.Keybind(parent, id, config, owner)
 	})
 
 	Corner(keyButton, 6)
-	Stroke(keyButton, "Border")
+	Stroke(keyButton, "Border", 1, 0, "button")
 	RegisterTheme(keyButton, { BackgroundColor3 = "Background", TextColor3 = "Text" })
 
 	local object = {
@@ -5394,6 +5615,12 @@ function ComponentAPI:AddButton(a, b, c)
 	end
 	return Elements.Button(self:_GetContainer(), config, self)
 end
+
+function ComponentAPI:AddFolder(config)
+	return Elements.Folder(self:_GetContainer(), config, self)
+end
+
+ComponentAPI.NewFolder = ComponentAPI.AddFolder
 
 function ComponentAPI:AddToggle(id, config)
 	local resolvedId, resolvedConfig = NormalizeIdConfig(id, config)
@@ -5645,6 +5872,361 @@ local function CreateSection(tab, title, layoutOrder)
 end
 
 --==================================================
+-- FOLDER (3D Collapsible Folder Component)
+--==================================================
+
+local ActiveFolders = {}
+
+function Elements.Folder(parent, config, owner)
+	if typeof(config) == "string" then
+		config = { Title = config }
+	end
+
+	config = config or {}
+
+	local maid = Maid.new()
+	local isOpen = config.Default == true
+
+	local folderFrame = New("Frame", {
+		Name = "CMFolder",
+		Parent = parent,
+		BackgroundColor3 = T("Element"),
+		BackgroundTransparency = 0,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = config.LayoutOrder or 1,
+		ClipsDescendants = true,
+	})
+
+	Corner(folderFrame, 10)
+	Stroke(folderFrame, "Border", 1, 0, "card")
+	RegisterTheme(folderFrame, { BackgroundColor3 = "Element" })
+	ListLayout(folderFrame, 0)
+
+	-- Folder Header (Interactive 3D Bar)
+	local header = New("TextButton", {
+		Name = "FolderHeader",
+		Parent = folderFrame,
+		BackgroundColor3 = T("Header"),
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "",
+		Size = UDim2.new(1, 0, 0, 46),
+		LayoutOrder = 1,
+	})
+
+	Corner(header, 10)
+	RegisterTheme(header, { BackgroundColor3 = "Header" })
+
+	local folderDivider = New("Frame", {
+		Name = "FolderDivider",
+		Parent = folderFrame,
+		BackgroundColor3 = T("Border"),
+		BackgroundTransparency = isOpen and 0.6 or 1,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 1),
+		LayoutOrder = 1.5,
+		Visible = isOpen,
+	})
+	RegisterTheme(folderDivider, { BackgroundColor3 = "Border" })
+
+	-- Left: 3D Folder Spine Accent
+	local spine = New("Frame", {
+		Name = "FolderSpine",
+		Parent = header,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 4, 0.5, 0),
+		Size = UDim2.fromOffset(3.5, 24),
+		BackgroundColor3 = T("Accent"),
+		BackgroundTransparency = isOpen and 0 or 0.65,
+		BorderSizePixel = 0,
+		ZIndex = header.ZIndex + 2,
+	})
+	Corner(spine, 2)
+	RegisterTheme(spine, { BackgroundColor3 = "Accent" })
+
+	-- Left: Folder Icon
+	local iconKind = ResolveTabIcon(config.Icon or "folder", config.Title or "folder")
+	local iconHolder, iconParts = CreateLineGlyph(header, iconKind, 18, header.ZIndex + 2)
+	iconHolder.AnchorPoint = Vector2.new(0, 0.5)
+	iconHolder.Position = UDim2.new(0, 14, 0.5, 0)
+	RegisterGlyphTheme(iconParts, function(theme)
+		return isOpen and theme.Accent or theme.SubText
+	end)
+
+	-- Text Holder (Title & Description)
+	local textHolder = New("Frame", {
+		Name = "TextHolder",
+		Parent = header,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(40, 6),
+		Size = UDim2.new(1, -145, 1, -12),
+		ZIndex = header.ZIndex + 2,
+	})
+	ListLayout(textHolder, 2)
+
+	local titleLabel = New("TextLabel", {
+		Name = "Title",
+		Parent = textHolder,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 18),
+		Font = FONT_BOLD,
+		Text = tostring(config.Title or "Folder"),
+		TextColor3 = T("Text"),
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		RichText = true,
+		LayoutOrder = 1,
+		ZIndex = header.ZIndex + 2,
+	})
+	RegisterTheme(titleLabel, { TextColor3 = "Text" })
+
+	local descText = tostring(config.Description or "")
+	local descLabel = New("TextLabel", {
+		Name = "Description",
+		Parent = textHolder,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 14),
+		Font = FONT,
+		Text = descText,
+		TextColor3 = T("SubText"),
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		RichText = true,
+		LayoutOrder = 2,
+		Visible = descText ~= "",
+		ZIndex = header.ZIndex + 2,
+	})
+	RegisterTheme(descLabel, { TextColor3 = "SubText" })
+
+	if descText == "" then
+		titleLabel.Size = UDim2.fromScale(1, 1)
+		textHolder.Position = UDim2.fromOffset(40, 0)
+		textHolder.Size = UDim2.new(1, -145, 1, 0)
+	end
+
+	-- Right: Badge and Chevron
+	local rightHolder = New("Frame", {
+		Name = "RightControls",
+		Parent = header,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(90, 28),
+		BackgroundTransparency = 1,
+		ZIndex = header.ZIndex + 2,
+	})
+	local rightLayout = ListLayout(rightHolder, 6, Enum.FillDirection.Horizontal, Enum.VerticalAlignment.Center)
+	rightLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+
+	local badge = New("Frame", {
+		Name = "ItemBadge",
+		Parent = rightHolder,
+		BackgroundColor3 = T("ElementHover"),
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(54, 20),
+		LayoutOrder = 1,
+		ZIndex = header.ZIndex + 2,
+	})
+	Corner(badge, 6)
+	RegisterTheme(badge, { BackgroundColor3 = "ElementHover" })
+
+	local badgeLabel = New("TextLabel", {
+		Name = "Count",
+		Parent = badge,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Font = FONT_MEDIUM,
+		Text = "0 items",
+		TextColor3 = T("SubText"),
+		TextSize = 11,
+		ZIndex = header.ZIndex + 3,
+	})
+	RegisterTheme(badgeLabel, { TextColor3 = "SubText" })
+
+	local chevronHolder, chevronParts = CreateLineGlyph(rightHolder, "chevron-down", 14, header.ZIndex + 3)
+	chevronHolder.LayoutOrder = 2
+	chevronHolder.Canvas.Rotation = isOpen and 180 or 0
+	RegisterGlyphTheme(chevronParts, "SubText")
+
+	-- Folder Container (Holds child elements)
+	local container = New("Frame", {
+		Name = "FolderContainer",
+		Parent = folderFrame,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = isOpen and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+		LayoutOrder = 2,
+		Visible = isOpen,
+		ClipsDescendants = not isOpen,
+	})
+	local containerPadding = Padding(container, 10, 12, 10, 10)
+	local containerLayout = ListLayout(container, 8)
+
+	local folder = {
+		Type = "Folder",
+		IsOpen = isOpen,
+		Container = container,
+		Header = header,
+		Frame = folderFrame,
+		Divider = folderDivider,
+		_Elements = {},
+		Maid = maid,
+		Owner = owner,
+	}
+
+	table.insert(ActiveFolders, folder)
+
+	local function UpdateCount()
+		local count = #folder._Elements
+		badgeLabel.Text = tostring(count) .. (count == 1 and " item" or " items")
+	end
+
+	local function GetTargetHeight()
+		local padY = containerPadding.PaddingTop.Offset + containerPadding.PaddingBottom.Offset
+		return containerLayout.AbsoluteContentSize.Y + padY
+	end
+
+	local function SetOpen(open, instant)
+		folder.IsOpen = open == true
+		folder._Token = (folder._Token or 0) + 1
+		local thisToken = folder._Token
+
+		local targetRot = folder.IsOpen and 180 or 0
+		local targetSpine = folder.IsOpen and 0 or 0.65
+		local targetBg = folder.IsOpen and T("ElementHover") or T("Header")
+		
+		if instant or not Settings.Animations then
+			chevronHolder.Canvas.Rotation = targetRot
+			spine.BackgroundTransparency = targetSpine
+			header.BackgroundColor3 = targetBg
+			folderDivider.Visible = folder.IsOpen
+			folderDivider.BackgroundTransparency = folder.IsOpen and 0.6 or 1
+			container.Visible = folder.IsOpen
+			container.ClipsDescendants = not folder.IsOpen
+			container.AutomaticSize = folder.IsOpen and Enum.AutomaticSize.Y or Enum.AutomaticSize.None
+			container.Size = UDim2.new(1, 0, 0, 0)
+			SetGlyphColor(iconParts, folder.IsOpen and T("Accent") or T("SubText"))
+		else
+			Tween(chevronHolder.Canvas, { Rotation = targetRot }, 0.22, Enum.EasingStyle.Quart)
+			Tween(spine, { BackgroundTransparency = targetSpine }, SPEED.Fast)
+			Tween(header, { BackgroundColor3 = targetBg }, SPEED.Fast)
+			TweenGlyphColor(iconParts, folder.IsOpen and T("Accent") or T("SubText"))
+
+			if folder.IsOpen then
+				folderDivider.Visible = true
+				Tween(folderDivider, { BackgroundTransparency = 0.6 }, SPEED.Fast)
+
+				container.Visible = true
+				container.ClipsDescendants = true
+				container.AutomaticSize = Enum.AutomaticSize.None
+				container.Size = UDim2.new(1, 0, 0, 0)
+
+				local targetH = GetTargetHeight()
+				Tween(container, { Size = UDim2.new(1, 0, 0, targetH) }, 0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+				task.delay(0.25, function()
+					if thisToken == folder._Token and folder.IsOpen and container.Parent then
+						container.AutomaticSize = Enum.AutomaticSize.Y
+						container.Size = UDim2.new(1, 0, 0, 0)
+						container.ClipsDescendants = false
+					end
+				end)
+			else
+				Tween(folderDivider, { BackgroundTransparency = 1 }, SPEED.Fast)
+
+				container.ClipsDescendants = true
+				container.AutomaticSize = Enum.AutomaticSize.None
+				container.Size = UDim2.new(1, 0, 0, container.AbsoluteSize.Y)
+
+				Tween(container, { Size = UDim2.new(1, 0, 0, 0) }, 0.20, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+				task.delay(0.20, function()
+					if thisToken == folder._Token and not folder.IsOpen and container.Parent then
+						container.Visible = false
+						folderDivider.Visible = false
+					end
+				end)
+			end
+		end
+	end
+
+	function folder:Open()
+		SetOpen(true)
+		return self
+	end
+
+	function folder:Close()
+		SetOpen(false)
+		return self
+	end
+
+	function folder:Toggle()
+		SetOpen(not self.IsOpen)
+		return self
+	end
+
+	function folder:_GetContainer()
+		return container
+	end
+
+	maid:Give(header.MouseButton1Click:Connect(function()
+		folder:Toggle()
+	end))
+
+	maid:Give(header.MouseEnter:Connect(function()
+		Tween(header, { BackgroundTransparency = 0.1 }, SPEED.Fast)
+	end))
+
+	maid:Give(header.MouseLeave:Connect(function()
+		Tween(header, { BackgroundTransparency = 0.25 }, SPEED.Fast)
+	end))
+
+	AttachComponentAPI(folder)
+
+	local wrappedAdders = {
+		"AddButton", "AddToggle", "AddSlider", "AddDropdown",
+		"AddInput", "AddKeybind", "AddColorpicker", "AddLabel", "AddParagraph"
+	}
+	for _, methodName in ipairs(wrappedAdders) do
+		local orig = folder[methodName]
+		if typeof(orig) == "function" then
+			folder[methodName] = function(self, ...)
+				local res = orig(self, ...)
+				UpdateCount()
+				return res
+			end
+		end
+	end
+
+	function folder:Destroy()
+		for i, f in ipairs(ActiveFolders) do
+			if f == folder then
+				table.remove(ActiveFolders, i)
+				break
+			end
+		end
+		for index = #self._Elements, 1, -1 do
+			local elem = self._Elements[index]
+			if elem and typeof(elem.Destroy) == "function" then
+				pcall(function() elem:Destroy() end)
+			end
+		end
+		self.Maid:DoCleaning()
+	end
+
+	if owner and typeof(owner._Elements) == "table" then
+		table.insert(owner._Elements, folder)
+	end
+
+	return folder
+end
+
+--==================================================
 -- TAB
 --==================================================
 
@@ -5681,7 +6263,7 @@ local function CreateTab(window, config)
 	})
 
 	Corner(button, 9)
-	Stroke(button, "Border", 1, 0.55)
+	local buttonStroke = Stroke(button, "Border", 1, 1, "button")
 
 	-- Selection aware so both the icon strokes and the accent rail follow theme
 	-- changes without ever falling back to an emoji font.
@@ -5695,18 +6277,21 @@ local function CreateTab(window, config)
 	iconHolder.AnchorPoint = Vector2.new(0, 0.5)
 	iconHolder.Position = UDim2.new(0, 10, 0.5, 0)
 
-	local indicator = New("Frame", {
-		Name = "ActiveIndicator",
+	-- 3D Folder Spine Accent
+	local spine = New("Frame", {
+		Name = "FolderSpine",
 		Parent = button,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -2, 0.5, 0),
-		Size = UDim2.fromOffset(3, 22),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(3.5, 24),
 		BackgroundColor3 = T("Accent"),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ZIndex = button.ZIndex + 2,
 	})
-	Corner(indicator, 2)
+	Corner(spine, 2)
+
+	local indicator = spine
 
 	local titleLabel = New("TextLabel", {
 		Name = "Title",
@@ -5767,8 +6352,16 @@ local function CreateTab(window, config)
 	local pagePadding = Padding(page, 14, 20, 14, 14)
 	ListLayout(page, 12)
 
+	local pageScale = New("UIScale", {
+		Name = "PageScale",
+		Parent = page,
+		Scale = 1,
+	})
+
 	tab.Button = button
+	tab.ButtonStroke = buttonStroke
 	tab.Page = page
+	tab.PageScale = pageScale
 	tab.Instance = button
 	tab.Index = index
 	tab.Title = tostring(config.Title or ("Tab " .. index))
@@ -5793,6 +6386,14 @@ local function CreateTab(window, config)
 	end
 
 	tab.AddSection = tab.NewSection
+
+	function tab:AddFolder(config)
+		return Elements.Folder(self:_GetContainer(), config, self)
+	end
+
+	tab.NewFolder = tab.AddFolder
+
+	
 
 	function tab:Select()
 		self.Window:SelectTab(self)
@@ -5859,9 +6460,15 @@ local function CreateTab(window, config)
 
 	function tab:_Render(selected)
 		if selected then
-			Tween(button, { BackgroundTransparency = 0, BackgroundColor3 = T("ElementHover") }, SPEED.Fast)
-			Tween(titleLabel, { TextColor3 = T("Text"), Position = UDim2.fromOffset(43, 0) }, SPEED.Fast)
-			Tween(indicator, { Size = UDim2.fromOffset(3, 24), BackgroundTransparency = 0 }, SPEED.Fast, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			Tween(button, {
+				BackgroundTransparency = 0,
+				BackgroundColor3 = T("ElementHover"),
+				Size = UDim2.new(1, 0, 0, 42),
+				Position = UDim2.fromOffset(0, 0)
+			}, SPEED.Fast)
+			Tween(buttonStroke, { Transparency = 0.35 }, SPEED.Fast)
+			Tween(titleLabel, { TextColor3 = T("Text") }, SPEED.Fast)
+			Tween(spine, { Size = UDim2.fromOffset(3.5, 26), BackgroundTransparency = 0 }, SPEED.Fast, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 			TweenGlyphColor(iconParts, T("Accent"))
 			local canvas = iconHolder.Canvas
 			local scale = canvas:FindFirstChildOfClass("UIScale")
@@ -5870,9 +6477,14 @@ local function CreateTab(window, config)
 			Tween(canvas, {Rotation = 0}, SPEED.Normal, Enum.EasingStyle.Quart)
 			Tween(scale, {Scale = 1}, SPEED.Normal, Enum.EasingStyle.Quart)
 		else
-			Tween(button, { BackgroundTransparency = 1 }, SPEED.Fast)
-			Tween(titleLabel, { TextColor3 = T("SubText"), Position = UDim2.fromOffset(40, 0) }, SPEED.Fast)
-			Tween(indicator, { Size = UDim2.fromOffset(3, 8), BackgroundTransparency = 1 }, SPEED.Fast, Enum.EasingStyle.Quad)
+			Tween(button, {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 42),
+				Position = UDim2.fromOffset(0, 0)
+			}, SPEED.Fast)
+			Tween(buttonStroke, { Transparency = 1 }, SPEED.Fast)
+			Tween(titleLabel, { TextColor3 = T("SubText") }, SPEED.Fast)
+			Tween(spine, { Size = UDim2.fromOffset(3.5, 0), BackgroundTransparency = 1 }, SPEED.Fast, Enum.EasingStyle.Quad)
 			TweenGlyphColor(iconParts, T("SubText"))
 			Tween(iconHolder.Canvas, {Rotation = 0}, SPEED.Fast)
 			Tween(iconHolder.Canvas:FindFirstChildOfClass("UIScale"), {Scale = 1}, SPEED.Fast)
@@ -5938,7 +6550,6 @@ local function CreateTab(window, config)
 		Tween(iconHolder.Canvas:FindFirstChildOfClass("UIScale"), {Scale = 1.06}, SPEED.Fast)
 		if window.CurrentTab ~= tab then
 			Tween(button, { BackgroundTransparency = 0.55, BackgroundColor3 = T("Element") }, SPEED.Fast)
-			Tween(titleLabel, { Position = UDim2.fromOffset(42, 0) }, SPEED.Fast)
 		end
 	end))
 
@@ -5946,7 +6557,6 @@ local function CreateTab(window, config)
 		Tween(iconHolder.Canvas:FindFirstChildOfClass("UIScale"), {Scale = 1}, SPEED.Fast)
 		if window.CurrentTab ~= tab then
 			Tween(button, { BackgroundTransparency = 1 }, SPEED.Fast)
-			Tween(titleLabel, { Position = UDim2.fromOffset(40, 0) }, SPEED.Fast)
 		end
 	end))
 
@@ -6035,7 +6645,7 @@ local function EnsureFloatingButton()
 	})
 
 	Corner(FloatingButton, math.floor(size / 3))
-	Stroke(FloatingButton, "Border", 2)
+	Stroke(FloatingButton, "Border", 1.8, 0, "button")
 
 	FloatingLabel = New("TextLabel", {
 		Name = "Label",
@@ -6115,9 +6725,12 @@ local function CreateWindowInternal(config)
 
 	config = config or {}
 
-	-- Duplicate protection: a single active window.
+	-- Clean up previous window on re-execution to prevent duplicate tabs and elements
 	if Library.Window and not Library.Window.Destroyed then
-		return Library.Window
+		pcall(function()
+			Library.Window:Destroy()
+		end)
+		Library.Window = nil
 	end
 
 	EnsureRoot()
@@ -6163,20 +6776,31 @@ local function CreateWindowInternal(config)
 		math.floor((viewport.Y - height) / 2 - rootOffset.Y)
 	)
 
-		local main = New("Frame", {
+	local initialPos = defaultPosition
+	if typeof(Settings.Position) == "UDim2" then
+		local curX = Settings.Position.X.Offset
+		local curY = Settings.Position.Y.Offset
+		local maxX = math.max(12, viewport.X - width - 12)
+		local maxY = math.max(12, viewport.Y - height - 12)
+		if curX >= 12 and curX <= maxX and curY >= 12 and curY <= maxY then
+			initialPos = Settings.Position
+		end
+	end
+
+	local main = New("Frame", {
 		Name = "CMWindow",
 		Parent = ScreenGui,
 		BackgroundColor3 = T("Background"),
 		BackgroundTransparency = Settings.Transparency or 0,
 		BorderSizePixel = 0,
 		Size = UDim2.fromOffset(width, height),
-		Position = typeof(Settings.Position) == "UDim2" and Settings.Position or defaultPosition,
+		Position = initialPos,
 		ClipsDescendants = true,
 		ZIndex = 100,
 	})
 
 	Corner(main, 12)
-	Stroke(main, "Border")
+	Stroke(main, "Border", 1.2, 0, "window")
 	RegisterTheme(main, { BackgroundColor3 = "Background" })
 
 	local uiScale = New("UIScale", { Parent = main, Scale = Settings.Scale or 1 })
@@ -6225,6 +6849,15 @@ local function CreateWindowInternal(config)
 	})
 
 	RegisterTheme(headerLine, { BackgroundColor3 = "Border" })
+	New("UIGradient", {
+		Parent = headerLine,
+		Rotation = 0,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.15),
+			NumberSequenceKeypoint.new(0.65, 0.45),
+			NumberSequenceKeypoint.new(1, 0.85),
+		}),
+	})
 
 	local logo = New("Frame", {
 		Name = "Logo",
@@ -6314,7 +6947,7 @@ local function CreateWindowInternal(config)
 		})
 
 		Corner(button, 8)
-		Stroke(button, "Border", 1, 0.35)
+		Stroke(button, "Border", 1, 0.35, "button")
 		RegisterTheme(button, { BackgroundColor3 = "Element" })
 
 		local glyph, glyphParts = CreateLineGlyph(button, kind, kind == "close" and 14 or 15, 104)
@@ -6388,6 +7021,15 @@ local function CreateWindowInternal(config)
 	})
 
 	RegisterTheme(sidebarLine, { BackgroundColor3 = "Border" })
+	New("UIGradient", {
+		Parent = sidebarLine,
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.15),
+			NumberSequenceKeypoint.new(0.7, 0.55),
+			NumberSequenceKeypoint.new(1, 0.90),
+		}),
+	})
 
 	local tabList = New("ScrollingFrame", {
 		Name = "TabList",
@@ -6421,7 +7063,7 @@ local function CreateWindowInternal(config)
 		ZIndex = 102,
 	})
 	Corner(collapseButton, 8)
-	Stroke(collapseButton, "Border", 1, 0.35)
+	Stroke(collapseButton, "Border", 1, 0.35, "button")
 	RegisterTheme(collapseButton, { BackgroundColor3 = "Element" })
 
 	local collapseGlyph, collapseGlyphParts = CreateLineGlyph(collapseButton, "chevron-right", 14, 103)
@@ -6460,8 +7102,10 @@ local function CreateWindowInternal(config)
 
 	-- Dragging ---------------------------------------------------
 	MakeDraggable(main, header, window.Maid, {
+		KeepInBounds = true,
 		OnEnd = function()
 			window.PositionCustomised = true
+			window:EnsureInBounds(true)
 			Settings.Position = main.Position
 			SaveInterface()
 		end,
@@ -6558,31 +7202,89 @@ local function CreateWindowInternal(config)
 
 		if self.CurrentTab == tab then
 			tab.Page.Visible = true
+			tab.Page.Position = UDim2.fromOffset(0, 0)
+			if tab.PageScale then
+				tab.PageScale.Scale = 1
+			end
 			return self
 		end
 
+		self._TabToken = (self._TabToken or 0) + 1
+
+		local previous = self.CurrentTab
+		self.CurrentTab = tab
+
+		-- 1. Instantly hide and reset all other tab pages:
+		-- NO other tab page will ever be visible at the same time,
+		-- completely eliminating overlapping elements / ghosting and disappearing components!
 		for _, entry in ipairs(self.Tabs) do
 			if entry ~= tab then
-				entry.Page.Visible = false
+				if entry.Page then
+					entry.Page.Visible = false
+					entry.Page.Position = UDim2.fromOffset(0, 0)
+					if entry.PageScale then
+						entry.PageScale.Scale = 1
+					end
+				end
 				entry:_Render(false)
 			end
 		end
 
-		local previous = self.CurrentTab
-		self.CurrentTab = tab
+		-- 2. Render selected tab button as active 3D folder tab
 		tab:_Render(true)
 
+		-- 3. Open selected tab page (anchored firmly at 0, 0 so text never shifts)
+		tab.Page.Position = UDim2.fromOffset(0, 0)
+		if tab.PageScale then
+			tab.PageScale.Scale = 1
+		end
 		tab.Page.Visible = true
-		local direction = previous and (tab.Button.LayoutOrder < previous.Button.LayoutOrder and -1 or 1) or 1
-		tab.Page.Position = Settings.Animations and UDim2.fromOffset(direction * 14, 6) or UDim2.fromOffset(0, 0)
-		Tween(tab.Page, { Position = UDim2.fromOffset(0, 0) }, .24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
 		return self
 	end
 
+	function window:EnsureInBounds(instant)
+		local currentViewport = GetViewport()
+		local currentSize = main.AbsoluteSize
+		local inset = 12
+
+		local maxX = math.max(inset, currentViewport.X - currentSize.X - inset)
+		local maxY = math.max(inset, currentViewport.Y - currentSize.Y - inset)
+
+		local currentPos = main.Position
+		local curX = currentPos.X.Offset
+		local curY = currentPos.Y.Offset
+
+		local clampedX = Clamp(curX, inset, maxX)
+		local clampedY = Clamp(curY, inset, maxY)
+
+		if curX ~= clampedX or curY ~= clampedY then
+			local safePos = UDim2.fromOffset(clampedX, clampedY)
+			if instant or not Settings.Animations then
+				main.Position = safePos
+			else
+				Tween(main, { Position = safePos }, SPEED.Fast, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+			end
+			Settings.Position = safePos
+			SaveInterface()
+		end
+
+		return self
+	end
+
+	window.Maid:Give(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+		task.delay(0.1, function()
+			if main.Parent then
+				window:EnsureInBounds(false)
+			end
+		end)
+	end))
+
 	function window:Show()
 		self.Visible = true
 		main.Visible = true
+
+		self:EnsureInBounds(true)
 
 		uiScale.Scale = (Settings.Scale or 1) * (Settings.Animations and 0.92 or 1)
 		Tween(uiScale, { Scale = Settings.Scale or 1 }, SPEED.Normal, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
@@ -6806,12 +7508,26 @@ local THEME_DISPLAY = {
 	DarkTheme  = "Dark",
 	LightTheme = "Light",
 	Serpent    = "Serpent",
+	Midnight   = "Midnight",
+	Crimson    = "Crimson",
+	Emerald    = "Emerald",
+	Amethyst   = "Amethyst",
+	Sunset     = "Sunset",
+	Aqua       = "Aqua",
+	Rose       = "Rose",
 }
 
 local DISPLAY_THEME = {
-	Dark    = "DarkTheme",
-	Light   = "LightTheme",
-	Serpent = "Serpent",
+	Dark     = "DarkTheme",
+	Light    = "LightTheme",
+	Serpent  = "Serpent",
+	Midnight = "Midnight",
+	Crimson  = "Crimson",
+	Emerald  = "Emerald",
+	Amethyst = "Amethyst",
+	Sunset   = "Sunset",
+	Aqua     = "Aqua",
+	Rose     = "Rose",
 }
 
 local SCALE_VALUES = { "80%", "90%", "100%", "110%", "120%" }
@@ -6830,7 +7546,7 @@ local function SyncSettingsUI()
 	local themeOption = Library.Options.__CMTheme
 
 	if themeOption then
-		themeOption:SetValue(THEME_DISPLAY[CurrentThemeName] or "Dark", true)
+		themeOption:SetValue(THEME_DISPLAY[CurrentThemeName] or CurrentThemeName or "Dark", true)
 	end
 
 	local scaleOption = Library.Options.__CMScale
@@ -6849,6 +7565,12 @@ local function SyncSettingsUI()
 
 	if animationsOption then
 		animationsOption:SetValue(Settings.Animations == true, true)
+	end
+
+	local antiAfkOption = Library.Options.__CMAntiAFK
+
+	if antiAfkOption then
+		antiAfkOption:SetValue(Settings.AntiAFK == true, true)
 	end
 
 	local accentOption = Library.Options.__CMCustomAccent
@@ -6900,19 +7622,18 @@ local function BuildSettingsTab(window)
 
 	interface:AddDropdown("__CMTheme", {
 		Title = "Theme",
-		Description = "Choose the appearance of CM Hub.",
 		Values = { "Dark", "Light", "Serpent", "Midnight", "Crimson", "Emerald", "Amethyst", "Sunset", "Aqua", "Rose" },
-		Default = THEME_DISPLAY[CurrentThemeName] or "Dark",
+		Default = THEME_DISPLAY[CurrentThemeName] or CurrentThemeName or "Dark",
 		Save = false,
 		Callback = function(value)
-			SetThemeInternal(DISPLAY_THEME[tostring(value)] or "DarkTheme")
+			local themeName = DISPLAY_THEME[tostring(value)] or ResolveThemeName(tostring(value))
+			SetThemeInternal(themeName)
 			SaveInterface()
 		end,
 	})
 
 	interface:AddDropdown("__CMScale", {
 		Title = "UI Scale",
-		Description = "Change the size of the interface.",
 		Values = SCALE_VALUES,
 		Default = ScaleToDisplay(Settings.Scale),
 		Save = false,
@@ -6925,7 +7646,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddSlider("__CMTransparency", {
 		Title = "Transparency",
-		Description = "Background transparency of the window.",
 		Min = 0,
 		Max = 60,
 		Default = math.floor((Settings.Transparency or 0) * 100 + 0.5),
@@ -6941,7 +7661,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddToggle("__CMAnimations", {
 		Title = "Animations",
-		Description = "Enable or disable smooth UI animations & transitions.",
 		Default = Settings.Animations == true,
 		Save = false,
 		Callback = function(state)
@@ -6949,9 +7668,22 @@ local function BuildSettingsTab(window)
 		end,
 	})
 
+	interface:AddToggle("__CMAntiAFK", {
+		Title = "Anti-AFK",
+		Default = Settings.AntiAFK == true,
+		Save = false,
+		Callback = function(state)
+			Library:SetAntiAFK(state)
+			Library:Notify({
+				Title = "Anti-AFK",
+				Content = state and "Anti-AFK protection enabled (20m kick prevented)." or "Anti-AFK protection disabled.",
+				Duration = 3,
+			})
+		end,
+	})
+
 	interface:AddColorpicker("__CMCustomAccent", {
 		Title = "Accent Color",
-		Description = "Choose a custom neon accent color for buttons, toggles, icons, and indicators.",
 		Default = Settings.CustomAccent or T("Accent"),
 		Transparency = 0,
 		Save = false,
@@ -6963,7 +7695,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddButton({
 		Title = "Reset Accent to Theme Default",
-		Description = "Restore the accent color back to the current theme default.",
 		Callback = function()
 			SetCustomAccentInternal(nil)
 			local defaultAccent = Themes[CurrentThemeName] and Themes[CurrentThemeName].Accent or Color3.fromRGB(255, 255, 255)
@@ -6981,7 +7712,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddKeybind("__CMMinimizeKey", {
 		Title = "Minimize Key",
-		Description = "Key used to hide or show the hub.",
 		Mode = "Always",
 		Default = typeof(Settings.MinimizeKey) == "EnumItem" and Settings.MinimizeKey.Name or "RightControl",
 		Save = false,
@@ -7002,7 +7732,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddButton({
 		Title = "Reset UI Position",
-		Description = "Move the CM Hub back to its default position.",
 		Callback = function()
 			Library:ResetPosition()
 
@@ -7016,7 +7745,6 @@ local function BuildSettingsTab(window)
 
 	interface:AddButton({
 		Title = "Reset Settings",
-		Description = "Restore theme, scale and animation defaults.",
 		Callback = function()
 			Library:Dialog({
 				Title = "Reset Settings",
@@ -7073,7 +7801,6 @@ local function BuildSettingsTab(window)
 
 	configNameInput = configuration:AddInput("__CMConfigName", {
 		Title = "Config Name",
-		Description = "Enter the name of your configuration.",
 		Placeholder = "MyConfig",
 		Default = Settings.ConfigName or "",
 		Finished = true,
@@ -7087,7 +7814,6 @@ local function BuildSettingsTab(window)
 
 	configListDropdown = configuration:AddDropdown("__CMConfigList", {
 		Title = "Config List",
-		Description = "Saved configurations.",
 		Values = Library.Config:GetConfigs(),
 		Multi = false,
 		Save = false,
@@ -7101,7 +7827,6 @@ local function BuildSettingsTab(window)
 
 	configuration:AddButton({
 		Title = "Save Config",
-		Description = "Save your current settings.",
 		Callback = function()
 			local name = CurrentConfigName()
 			local saved = Library.Config:Save(name)
@@ -7120,7 +7845,6 @@ local function BuildSettingsTab(window)
 
 	configuration:AddButton({
 		Title = "Load Config",
-		Description = "Load your saved settings.",
 		Callback = function()
 			local name = CurrentConfigName()
 
@@ -7138,7 +7862,6 @@ local function BuildSettingsTab(window)
 
 	configuration:AddButton({
 		Title = "Delete Config",
-		Description = "Delete the selected configuration.",
 		Callback = function()
 			local name = CurrentConfigName()
 
@@ -7172,7 +7895,6 @@ local function BuildSettingsTab(window)
 
 	configuration:AddButton({
 		Title = "Refresh List",
-		Description = "Reload the list of saved configurations.",
 		Callback = function()
 			RefreshConfigList()
 
@@ -7186,7 +7908,6 @@ local function BuildSettingsTab(window)
 
 	configuration:AddToggle("__CMAutoLoad", {
 		Title = "Auto Load Config",
-		Description = "On the next hub run, automatically apply this saved configuration. Turn it off to stop automatic loading.",
 		Default = Settings.AutoLoad ~= nil and Settings.AutoLoad ~= "",
 		Save = false,
 		FireOnInit = false,
@@ -7227,12 +7948,11 @@ local function BuildCreditsTab(window)
 
 	credits:AddParagraph({
 		Title = "Support the Creator - Captain Manjiro :3",
-		Content = "Join the community for full updates, upcoming releases, scripts, and announcements.",
+		Content = "Join the community for full updates, upcoming releases, scripts, and announcements. if would suggest scripts, report bugs,  update scripts join the discord",
 	})
 
 	credits:AddButton({
 		Title = "YouTube",
-		Description = "Visit the official Captain Manjiro YouTube channel.",
 		Callback = function()
 			if CopyToClipboard(YOUTUBE_URL) then
 				Library:Notify({
@@ -7253,7 +7973,6 @@ local function BuildCreditsTab(window)
 
 	credits:AddButton({
 		Title = "Discord",
-		Description = "Join the official Captain Manjiro community.",
 		Callback = function()
 			if CopyToClipboard(DISCORD_URL) then
 				Library:Notify({
@@ -7284,10 +8003,24 @@ function Library:CreateWindow(config)
 		config = nil
 	end
 
-	local existing = Library.Window
+	-- Clean up previous window and non-internal options on re-execution
+	-- so tabs and features never duplicate when a script is re-run!
+	if Library.Window and not Library.Window.Destroyed then
+		pcall(function()
+			Library.Window:Destroy()
+		end)
+		Library.Window = nil
+	end
 
-	if existing and not existing.Destroyed then
-		return existing
+	for id, _ in pairs(Library.Options) do
+		if typeof(id) == "string" and id:sub(1, 4) ~= "__CM" then
+			Library.Options[id] = nil
+			Library.Flags[id] = nil
+		end
+	end
+
+	if config and config.Theme then
+		SetThemeInternal(config.Theme)
 	end
 
 	local window = CreateWindowInternal(config)
@@ -7355,6 +8088,21 @@ function Library:ToggleUI()
 end
 
 Library.Toggle = Library.ToggleUI
+
+function Library:ResetPosition()
+	if self.Window and self.Window.Instance then
+		local viewport = GetViewport()
+		local size = self.Window.Instance.AbsoluteSize
+		local centeredPos = UDim2.fromOffset(
+			math.floor(math.max(12, (viewport.X - size.X) / 2)),
+			math.floor(math.max(12, (viewport.Y - size.Y) / 2))
+		)
+		Tween(self.Window.Instance, { Position = centeredPos }, SPEED.Fast, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		Settings.Position = centeredPos
+		SaveInterface()
+	end
+	return self
+end
 
 function Library:SetTheme(theme)
 	SetThemeInternal(theme)
@@ -7434,9 +8182,11 @@ function Library:ResetSettings()
 	Settings.Scale = 1
 	Settings.Transparency = 0
 	Settings.Animations = true
+	Settings.AntiAFK = true
 	Settings.MinimizeKey = Enum.KeyCode.RightControl
 	Settings.Position = nil
 
+	AntiAFK:Set(true)
 	SetThemeInternal("DarkTheme")
 	FireInterfaceChanged()
 
@@ -7449,6 +8199,19 @@ function Library:ResetSettings()
 	RenderFloatingButton(self:IsOpen())
 
 	return self
+end
+
+function Library:SetAntiAFK(enabled)
+	Settings.AntiAFK = (enabled == true)
+	AntiAFK:Set(Settings.AntiAFK)
+	SyncSettingsUI()
+	SaveInterface()
+
+	return self
+end
+
+function Library:IsAntiAFK()
+	return Settings.AntiAFK == true
 end
 
 function Library:GetOption(id)
@@ -7533,6 +8296,7 @@ function Library:Destroy(reason)
 	end
 
 	self:StopAllFeatures()
+	AntiAFK:Stop()
 
 	for _, callback in ipairs(self.UnloadCallbacks) do
 		SafeCallback(callback, self.LastUnloadReason)
@@ -7669,6 +8433,10 @@ do
 			Settings.Animations = saved.Animations
 		end
 
+		if typeof(saved.AntiAFK) == "boolean" then
+			Settings.AntiAFK = saved.AntiAFK
+		end
+
 		if saved.MinimizeKey then
 			local ok, key = pcall(function()
 				return Enum.KeyCode[saved.MinimizeKey]
@@ -7695,6 +8463,8 @@ do
 			Settings.ConfigName = saved.ConfigName
 		end
 	end
+
+	AntiAFK:Set(Settings.AntiAFK == true)
 end
 
 for _, env in ipairs(GetSharedEnvironments()) do
